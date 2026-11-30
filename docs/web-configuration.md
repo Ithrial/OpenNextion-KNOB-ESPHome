@@ -111,15 +111,63 @@ Then select **Hide timer from carousel** in **Display** if you do not want a
 regular page for it. It still counts toward the **20 configured slots**, and its
 automatic popup stays active.
 
-The knob supports Home Assistant `timer.*`, compatible Voice PE/SoundSense voice
-timer sensors and Google Home integration timer sensors. Ordinary text sensors
-are not automatically treated as timers.
+The knob supports Home Assistant `timer.*`, Room Companion integration countdown
+sensors (built from a satellite's **Timer feed** under **Settings → Devices &
+services → Room Companion → Configure → Timer feeds**), and Google Home
+integration timer sensors. Ordinary text sensors are not automatically treated
+as timers.
 
-Ringing timers take priority, followed by the nearest running timer and paused
-timers. Active timers appear while browsing, or after ten idle seconds on an
-opened control. Turn to return to browsing; an active timer can return after ten
-idle seconds. Timer control remains in Home Assistant or the originating speaker.
-Settings, scheduled sleep and a deliberately switched-off screen are not interrupted.
+Ringing timers take priority and wake the display even during sleep, followed by
+the nearest running timer and paused timers. Active timers appear while browsing,
+or after ten idle seconds on an opened control. Turn to return to browsing; an
+active timer can return after ten idle seconds. For voice satellite timers, a
+short press pauses/resumes the next timer or stops a ringing alarm (via
+`button.<device>_stop_timer_alarm`), and a ~1 s hold cancels the next timer.
+
+## Assist display for an external voice satellite
+
+The knob has no microphone or speaker, but it can display live Assist
+conversations (*Listening…*, *Thinking…*, *Speaking…*, what was heard, and the
+reply) from an external ESPHome voice satellite:
+
+1. Use the [esp-ota](https://github.com/fixtse/esp-ota) firmware on a Voice PE
+   or ReSpeaker Lite satellite, or add the shared feed packages to your own
+   ESPHome voice satellite YAML:
+
+```yaml
+substitutions:
+  # C++ expression that is true while the satellite's microphone is muted
+  # (for example "id(master_mute_switch).state" on Voice PE,
+  # "id(mic_mute_switch).state" on ReSpeaker Lite, or "false" if unused).
+  assist_display_muted: "false"
+
+packages:
+  room_companion_feeds:
+    url: https://github.com/fixtse/esp-ota
+    ref: main
+    refresh: 0s
+    files:
+      - configs/common/assist-display.yaml
+      - configs/common/timer-feed.yaml
+```
+
+   Your satellite YAML needs `voice_assistant` with `id: va`, announcement
+   `media_player` with `id: external_media_player` (for `assist-display.yaml`),
+   and a `switch` with `id: timer_ringing` (for `timer-feed.yaml`). Expose a
+   template button named `"Stop timer alarm"` (`button.<device>_stop_timer_alarm`)
+   if you want the knob to silence a ringing alarm.
+2. In Home Assistant (Room Companion integration **0.5.1** or newer), open
+   **Settings → Devices & services → Room Companion → Configure**:
+   - Select `sensor.<device>_assist_display` under **Assist activity feeds** to
+     create `sensor.<device>_activity`.
+   - Select `sensor.<device>_timer_feed` under **Timer feeds** to create a
+     countdown sensor for your timer slot.
+3. On the knob's configuration page, open **Device settings → Assist display**,
+   choose `sensor.<device>_activity`, set how long replies stay on screen
+   (1–30 s) and whether to show the shrinking countdown ring, then **Save device
+   settings**.
+
+Turn the knob to scroll long replies and keep them on screen; press to dismiss.
 
 ## Display and idle screen
 
