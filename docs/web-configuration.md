@@ -106,16 +106,27 @@ Missing data is shown explicitly rather than as a made-up reading.
 
 ## Timers without clutter
 
-Add a Home Assistant timer or a supported voice/speaker timer sensor to a slot.
-Then select **Hide timer from carousel** in **Display** if you do not want a
-regular page for it. It still counts toward the **20 configured slots**, and its
-automatic popup stays active.
+Use **Add timer** under **Timers** (below the slot list) to add a Home
+Assistant timer or a supported voice/speaker timer sensor without a carousel
+page. Its automatic popup and the timer screen still show it. It uses one slot
+(of up to 250) and is saved with **Save slot** or **Save all**. Choosing a
+timer that is already in the carousel moves it to **Timers**. To show a timer
+in the carousel instead, add it to a slot with **Choose entity**.
 
-The knob supports Home Assistant `timer.*`, Room Companion integration countdown
-sensors (built from a satellite's **Timer feed** under **Settings → Devices &
-services → Room Companion → Configure → Timer feeds**), and Google Home
-integration timer sensors. Ordinary text sensors are not automatically treated
-as timers.
+The **Timers** list also shows the **Timer feeds** of the Room Companion
+integration (0.8.0 or newer), marked **Home Assistant feed**: Zero profiles,
+voice satellites' **Timer feed** sensors (`sensor.<device>_timer_feed`) and
+other sensors in the
+[timer feed format](https://github.com/fixtse/ha-room-companion/blob/main/docs/display-feeds.md).
+The list and the integration's option (**Settings → Devices & services → Room
+Companion → Configure → Timer feeds**) stay in sync both ways: choosing a feed
+sensor with **Add timer**, or removing a feed, changes it in Home Assistant at
+once, and feeds chosen in Home Assistant appear here within seconds. The knob
+shows up to four feeds; they use no slots.
+
+The knob supports Home Assistant `timer.*`, Room Companion integration timer
+feeds, and Google Home integration timer sensors. Ordinary text sensors are not
+automatically treated as timers.
 
 Ringing timers take priority and wake the display even during sleep, followed by
 the nearest running timer and paused timers. Active timers appear while browsing,

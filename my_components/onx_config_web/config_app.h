@@ -196,7 +196,7 @@ function renderPlaylists(){
 }
 $('add-playlist').onclick=()=>selectMode('playlist',slots[active].playlists.length);
 function isActionPicker(){return mode==='action'||mode==='playlist'||mode==='gesture'}
-function selectedPickerEntity(){const s=slots[active];return mode==='gesture'?s.gestures[gestureTarget]:mode==='gestureFeedback'?s.gestures.feedback:mode==='playlist'?s.playlists[playlistTarget]?.action:mode==='secondary'?s.secondary:mode==='action'?s.action:s.entity}
+function selectedPickerEntity(){const s=slots[active];return mode==='timer'?'':mode==='gesture'?s.gestures[gestureTarget]:mode==='gestureFeedback'?s.gestures.feedback:mode==='playlist'?s.playlists[playlistTarget]?.action:mode==='secondary'?s.secondary:mode==='action'?s.action:s.entity}
 function closePicker(){if($('entity-picker').open)$('entity-picker').close()}
 $('close-picker').onclick=closePicker;
 $('entity-picker').addEventListener('click',event=>{if(event.target!==$('entity-picker'))return;const r=event.target.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)closePicker()});
@@ -221,17 +221,70 @@ function slotIcon(slot){
  }
  return holder;
 }
+// Timers section: slots kept off the carousel (timerHidden) and the Room
+// Companion integration's timer feeds, which sync with its "Timer feeds" option
+// through room_companion.set_timer_feeds (saved in Home Assistant at once).
+function isTimerSlot(s){return !!s&&!!s.entity&&s.timerHidden==='1'}
+let timerFeeds={known:false,sources:[],max:4,error:''},feedBusy=false;
+const entityName=e=>ha.items.find(i=>i.entity===e)?.name||e;
+// A feed: a Zero profile (timers + count attributes), a voice satellite's
+// *_timer_feed, or any sensor whose state is JSON {"timers":[…]}.
+function isFeed(item){
+ if(!item||!/^sensor\./.test(item.entity))return false;
+ if(/_timer_feed$/.test(item.entity))return true;
+ const a=item.attributes||{};if(Array.isArray(a.timers)&&typeof a.count==='number')return true;
+ try{const v=JSON.parse(item.state);return !!v&&typeof v==='object'&&Array.isArray(v.timers)}catch{return false}
+}
+function removeIcon(label){const b=element('button','');b.type='button';b.className='icon-button';b.title=label;b.setAttribute('aria-label',label);const svg=svgNode('svg',{viewBox:'0 0 24 24','aria-hidden':'true'});svg.append(svgNode('path',{d:'m6 6 12 12M18 6 6 18'}));b.append(svg);return b}
+function renderTimers(){
+ const rows=slots.map((s,i)=>[s,i]).filter(([s])=>isTimerSlot(s)).map(([s,i])=>{
+  const li=element('li',''),b=element('button','');b.type='button';const text=element('span','');text.append(element('span',s.name||s.entity),element('small',s.entity));b.append(slotIcon(s),text);
+  if(dirtySlot(i))b.append(element('span','●','dirty-dot'));b.setAttribute('aria-current',String(i===active));b.disabled=busy;
+  b.onclick=()=>{active=i;slotTab='display';playlistTarget=-1;render();search();refreshPreview()};
+  const rm=removeIcon('Remove timer '+(s.name||s.entity));rm.dataset.timer=s.entity;rm.disabled=busy||!initialized;rm.onclick=()=>removeTimer(i);li.append(b,rm);return li});
+ const feeds=timerFeeds.sources.map(f=>{
+  const li=element('li',''),b=element('button','');b.type='button';const text=element('span','');text.append(element('span',entityName(f)),element('small','Home Assistant feed · '+f));b.append(slotIcon({entity:f,icon:'mdi:timer-sync-outline'}),text);b.setAttribute('aria-current','false');
+  b.onclick=()=>message('A timer feed of the Room Companion integration. Its timers show on the timer screen; removing it here also removes it there.');
+  const rm=removeIcon('Remove timer feed '+entityName(f));rm.dataset.feed=f;rm.disabled=feedBusy;rm.onclick=()=>changeFeed('remove',f);li.append(b,rm);return li});
+ $('timer-list').replaceChildren(...rows,...feeds);
+ $('add-timer').disabled=busy||!initialized||feedBusy;
+}
+function removeTimer(i){if(busy||!isTimerSlot(slots[i]))return;const name=slots[i].name||slots[i].entity;slots[i]=empty();if(active===i)active=Math.max(0,slots.findIndex(s=>s.entity&&!isTimerSlot(s)));changed();search();refreshPreview();message(name+' removed from Timers. Save to apply.')}
+function addTimer(item){
+ if(!item||!/^(timer|sensor)\./.test(item.entity))return;
+ if(isFeed(item)){if(timerFeeds.sources.includes(item.entity))message(entityName(item.entity)+' is already a timer feed.');else changeFeed('add',item.entity);return}
+ let i=slots.findIndex(s=>s.entity===item.entity);
+ if(i>=0&&isTimerSlot(slots[i])){active=i;render();message((slots[i].name||item.entity)+' is already in Timers.');return}
+ if(i>=0){slots[i].timerHidden='1';message((slots[i].name||item.entity)+' moved from the carousel to Timers. Save to apply.')}
+ else{i=slots.findIndex(s=>!s.entity);if(i<0){message('Every slot is in use. Clear one first.',true);return}
+  slots[i]={...empty(),entity:item.entity,name:item.name||item.entity,area:item.area||'',icon:item.icon||'',iconOverride:item.iconOverride||'0',timerHidden:'1'};}
+ active=i;slotTab='display';changed();refreshPreview();
+}
+async function loadFeeds(){
+ try{const r=await rpc({op:'timer_feeds'});timerFeeds={known:!!r.known,sources:Array.isArray(r.sources)?r.sources.filter(x=>typeof x==='string'):[],max:Number(r.max)||4,error:r.error||''}}catch{}
+ renderTimers();
+}
+async function changeFeed(action,entity){
+ const want=action==='add';feedBusy=true;renderTimers();
+ try{
+  await rpc({op:'timer_feeds_set',action,entity});
+  message((want?'Adding ':'Removing ')+entityName(entity)+(want?' to':' from')+' the Room Companion timer feeds…');
+  for(const wait of [1000,2000,3000,4000]){await new Promise(r=>setTimeout(r,wait));await loadFeeds();if(timerFeeds.error||timerFeeds.sources.includes(entity)===want)break}
+  message(timerFeeds.error||(timerFeeds.sources.includes(entity)===want?entityName(entity)+(want?' is now a timer feed in Home Assistant.':' is no longer a timer feed.'):'Home Assistant has not confirmed the change yet.'),!!timerFeeds.error);
+ }catch(error){message(error.message,true)}
+ finally{feedBusy=false;renderTimers()}
+}
 function render(){
  const icon=slots[active].icon;$('icon-hint').textContent=!slots[active].entity?'':icon?'Home Assistant icon: '+icon:'Using the entity default. Sign in and refresh the entity list to sync Home Assistant icons.';
  visibleSlots=Math.max(visibleSlots,active+1,slots.reduce((last,s,i)=>s.entity?i+1:last,1));
  $('add-slot').disabled=busy||!initialized||visibleSlots>=MAX_SLOTS;
  $('slot-capacity').textContent=slots.filter(s=>s.entity).length+' configured · up to '+MAX_SLOTS;
- $('slots').replaceChildren(...slots.slice(0,visibleSlots).map((s,i)=>{const b=element('button','');b.append(element('b',String(i+1)),slotIcon(s),element('span',s.name||s.entity||'Empty slot'));b.title=s.name||s.entity||'Empty slot';if(dirtySlot(i))b.append(element('span','●','dirty-dot'));b.setAttribute('aria-label','Slot '+(i+1)+': '+(s.name||s.entity||'Empty')+(dirtySlot(i)?', unsaved':''));b.setAttribute('aria-current',String(i===active));b.disabled=busy;b.onclick=()=>{active=i;slotTab='display';playlistTarget=-1;render();search();refreshPreview()};return b}));
+ $('slots').replaceChildren(...slots.slice(0,visibleSlots).map((s,i)=>{if(isTimerSlot(s))return null;const b=element('button','');b.append(element('b',String(i+1)),slotIcon(s),element('span',s.name||s.entity||'Empty slot'));b.title=s.name||s.entity||'Empty slot';if(dirtySlot(i))b.append(element('span','●','dirty-dot'));b.setAttribute('aria-label','Slot '+(i+1)+': '+(s.name||s.entity||'Empty')+(dirtySlot(i)?', unsaved':''));b.setAttribute('aria-current',String(i===active));b.disabled=busy;b.onclick=()=>{active=i;slotTab='display';playlistTarget=-1;render();search();refreshPreview()};return b}).filter(Boolean));
+ renderTimers();
  const s=slots[active],restricted=nativePress(s.entity),count=slots.filter((_,i)=>dirtySlot(i)).length;
- $('slot-title').textContent='Slot '+(active+1)+(editTarget?' · '+editTarget.name:'');$('unsaved-count').textContent=count?count+' unsaved slot'+(count===1?'':'s'):'';
+ $('slot-title').textContent=(isTimerSlot(slots[active])?'Timer · '+(slots[active].name||slots[active].entity):'Slot '+(active+1))+(editTarget?' · '+editTarget.name:'');$('unsaved-count').textContent=count?count+' unsaved slot'+(count===1?'':'s'):'';
  $('action-binding').querySelector('h3').textContent=s.entity.startsWith('media_player.')?'When idle':'When pressed';
  renderEditorTabs();renderPlaylists();renderGestures();renderPresetCard();
- $('timer-options').hidden=!(s.entity.startsWith('timer.')||s.entity.startsWith('sensor.'));$('timer-hidden').checked=s.timerHidden==='1';
  const switchPower=s.entity.startsWith('switch.');$('sensor-options').hidden=!(s.entity.startsWith('sensor.')||switchPower);$('secondary-heading').textContent=switchPower?'Power & energy':'Secondary reading';$('choose-secondary').textContent=switchPower?'Choose power or energy sensor':'Choose secondary entity';$('secondary-help').textContent=switchPower?'Choose a power sensor in W or energy sensor in kWh. Its reading appears beside On/Off on the main view; opening the switch shows its 12-hour graph.':'Replaces the sensor name below the value. Use {value}, {unit}, {relative}, {time}, {date}, or {datetime}.';$('sensor-presentation').closest('label').hidden=switchPower;$('secondary-text').closest('label').hidden=switchPower;$('secondary-entity').value=s.secondary;$('secondary-text').value=s.secondaryText;$('sensor-presentation').value=s.sensorGraph;
  $('entity-name').textContent=s.name||s.entity||'Empty slot';$('entity-id').textContent=s.entity;$('display-name').value=s.name;
  $('action-name').textContent=s.actionName||actionLabel(s.action);$('action-id').textContent=s.action&&s.action!=='none'?s.action:s.action==='none'?'Ignore a short press':'Use the entity’s normal controls';
@@ -241,10 +294,10 @@ function render(){
  $('gesture-pressResponses').disabled=busy||restricted||!/^(script|automation)\./.test(s.action);
  $('action-limit').hidden=!restricted;$('choose-action').disabled=busy||restricted||!s.entity;$('none').disabled=busy||restricted||!s.entity;$('default').disabled=busy||!s.entity;
  $('save').disabled=busy||!initialized||!dirtySlot(active);$('save-all').disabled=busy||!initialized||!count;$('discard').disabled=busy||!count;
- $('move-up').disabled=busy||active===0;$('move-down').disabled=busy||active===MAX_SLOTS-1;$('duplicate').disabled=busy||!s.entity||!slots.some(s=>!s.entity);
- for(const id of ['timer-hidden','choose-secondary','secondary-entity','secondary-text','sensor-presentation','choose-entity','clear','display-name','import','export','ha-connect','ha-disconnect','discard-settings'])$(id).disabled=busy||!initialized;
+ $('move-up').disabled=busy||active===0||isTimerSlot(s);$('move-down').disabled=busy||active===MAX_SLOTS-1||isTimerSlot(s);$('duplicate').disabled=busy||!s.entity||!slots.some(s=>!s.entity);
+ for(const id of ['add-timer','choose-secondary','secondary-entity','secondary-text','sensor-presentation','choose-entity','clear','display-name','import','export','ha-connect','ha-disconnect','discard-settings'])$(id).disabled=busy||!initialized;
  $('save-settings').disabled=busy||!initialized||!dirtySettings();
- $('display-binding').classList.toggle('active',slotTab==='display');$('action-binding').classList.toggle('active',slotTab==='action');$('action-hint').hidden=!isActionPicker();$('search-title').textContent=isActionPicker()?'Automations & scripts':mode==='secondary'?'Secondary entities':'Available entities';$('picker-title').textContent=mode==='gesture'?'Choose a gesture action':mode==='gestureFeedback'?'Choose a feedback entity':mode==='playlist'?'Choose a quick action':mode==='action'?'Choose a press action':mode==='secondary'?'Choose a secondary entity':'Choose a display entity';$('picker-context').textContent=mode==='playlist'?(slots[active].playlists[playlistTarget]?.name||'Playlist '+(playlistTarget+1)):slots[active].name||'Slot '+(active+1);
+ $('display-binding').classList.toggle('active',slotTab==='display');$('action-binding').classList.toggle('active',slotTab==='action');$('action-hint').hidden=!isActionPicker();$('search-title').textContent=isActionPicker()?'Automations & scripts':mode==='timer'?'Timers and timer sensors':mode==='secondary'?'Secondary entities':'Available entities';$('picker-title').textContent=mode==='timer'?'Choose a timer':mode==='gesture'?'Choose a gesture action':mode==='gestureFeedback'?'Choose a feedback entity':mode==='playlist'?'Choose a quick action':mode==='action'?'Choose a press action':mode==='secondary'?'Choose a secondary entity':'Choose a display entity';$('picker-context').textContent=mode==='timer'?'Timers section':mode==='playlist'?(slots[active].playlists[playlistTarget]?.name||'Playlist '+(playlistTarget+1)):slots[active].name||'Slot '+(active+1);
  $('filters').replaceChildren(...(isActionPicker()?[['actions','All actions'],['automation','Automations'],['script','Scripts']]:domains).map(([value,title])=>{const b=element('button',title);b.setAttribute('aria-pressed',String(value===domain));b.onclick=()=>{domain=value;render();search()};return b}));preview();
 }
 function changed(){if(recovery){recovery=null;$('draft-notice').hidden=true}persistDraft();render();message('Changes not saved. Review and save when ready.')}
@@ -254,7 +307,9 @@ function selectMode(value,index=-1){
  if(!$('entity-picker').open)$('entity-picker').showModal();$('search').focus();
 }
 function choose(item){
- if(busy)return;const s=slots[active];
+ if(busy)return;
+ if(mode==='timer'){closePicker();mode='entity';addTimer(item);search();return}
+ const s=slots[active];
  if(isActionPicker()&&!/^(automation|script)\./.test(item.entity))return;
  const target=playlistTarget,chosenMode=mode;
  if(mode==='gesture')s.gestures[gestureTarget]=item.entity;
@@ -275,9 +330,9 @@ function choose(item){
  else if(chosenMode==='gesture'||chosenMode==='gestureFeedback')document.querySelector('[data-gesture-choose="'+(chosenMode==='gestureFeedback'?'feedback':gestureTarget)+'"]')?.focus();
  else $(chosenMode==='action'?'choose-action':chosenMode==='secondary'?'choose-secondary':'choose-entity').focus();
 }
-function isManualEntity(value){return /^[a-z0-9_]+\.[a-z0-9_]+$/.test(value)&&value.length<=128&&/^(sensor|binary_sensor|light|switch|climate|media_player|timer|weather|cover|automation|script|fan|number|input_number|select|input_select|scene|button|input_button|siren|event)\./.test(value)&&mode!=='playlist'&&(!isActionPicker()||/^(automation|script)\./.test(value))}
+function isManualEntity(value){return /^[a-z0-9_]+\.[a-z0-9_]+$/.test(value)&&value.length<=128&&/^(sensor|binary_sensor|light|switch|climate|media_player|timer|weather|cover|automation|script|fan|number|input_number|select|input_select|scene|button|input_button|siren|event)\./.test(value)&&mode!=='playlist'&&(!isActionPicker()||/^(automation|script)\./.test(value))&&(mode!=='timer'||/^(timer|sensor)\./.test(value))}
 function search(append=false){const mine=++revision,offset=append?next:0,query=$('search').value.trim();if(!append)$('results').replaceChildren();$('manual').replaceChildren();$('more').hidden=true;
- const available=isActionPicker()?ha.items.filter(i=>/^(automation|script)\./.test(i.entity)):mode==='secondary'&&slots[active].entity.startsWith('switch.')?ha.items.filter(i=>i.entity.startsWith('sensor.')&&(i.unit===undefined||['W','kWh'].includes(i.unit))):ha.items;const items=$('room').value?available.filter(i=>i.area===$('room').value):available,data=OnxHA.search(items,query,domain,offset);if(mine!==revision)return;$('count').textContent=data.total+' matches';
+ const available=isActionPicker()?ha.items.filter(i=>/^(automation|script)\./.test(i.entity)):mode==='timer'?ha.items.filter(i=>/^(timer|sensor)\./.test(i.entity)):mode==='secondary'&&slots[active].entity.startsWith('switch.')?ha.items.filter(i=>i.entity.startsWith('sensor.')&&(i.unit===undefined||['W','kWh'].includes(i.unit))):ha.items;const items=$('room').value?available.filter(i=>i.area===$('room').value):available,data=OnxHA.search(items,query,domain,offset);if(mine!==revision)return;$('count').textContent=data.total+' matches';
  if(!data.items.length&&!append){$('results').append(element('p',ha.ready?'No matches. Try another name, room, or entity type.':mode==='playlist'?'Sign in on the Home Assistant page to choose a script or automation.':'Sign in on the Home Assistant page to browse entities, or enter a full entity ID.','empty'));if(!ha.ready){const b=element('button','Open Home Assistant setup');b.onclick=()=>{closePicker();page('connection')};$('results').append(b)}}
  for(const item of data.items){const row=element('button','','result'),text=element('span','');text.append(element('strong',item.name||item.entity),element('small',item.entity));row.append(text,element('em',item.area||item.entity.split('.')[0]));row.classList.toggle('selected',selectedPickerEntity()===item.entity);row.disabled=busy||(mode==='action'&&(!slots[active].entity||nativePress(slots[active].entity)));row.onclick=()=>choose(item);$('results').append(row)}
  next=data.next;$('more').hidden=next<0;if(isManualEntity(query)&&!ha.items.some(i=>i.entity===query)){const b=element('button','Use entity ID: '+query);b.disabled=busy;b.onclick=()=>choose({entity:query,name:query});$('manual').append(b)}
@@ -342,7 +397,7 @@ $('discard').onclick=async()=>{if(!await ask({title:'Discard unsaved changes?',t
 $('choose-secondary').onclick=()=>selectMode('secondary');
 $('choose-entity').onclick=()=>selectMode('entity');$('choose-action').onclick=()=>selectMode('action');$('open-playlists').onclick=()=>{if(!slots[active].entity)return;slots[active].action='open_playlists';slots[active].actionName='';changed()};$('default').onclick=()=>{slots[active].action='';slots[active].actionName='';changed()};$('none').onclick=()=>{slots[active].action='none';slots[active].actionName='';changed()};$('clear').onclick=()=>{slots[active]=empty();changed();search()};
 $('display-name').oninput=()=>{slots[active].name=$('display-name').value;persistDraft();$('save').disabled=busy||!dirtySlot(active);$('save-all').disabled=busy||!slots.some((_,i)=>dirtySlot(i));$('discard').disabled=!slots.some((_,i)=>dirtySlot(i));$('unsaved-count').textContent='Unsaved changes';preview();message('Display name not saved.')};$('display-name').onchange=()=>render();
-$('timer-hidden').onchange=()=>{slots[active].timerHidden=$('timer-hidden').checked?'1':'0';changed()};
+$('add-timer').onclick=()=>selectMode('timer');
 for(const field of ['secondary-entity','secondary-text','sensor-presentation'])$(field).oninput=()=>{slots[active].secondary=$('secondary-entity').value.trim();slots[active].secondaryText=$('secondary-text').value;slots[active].sensorGraph=slots[active].entity.startsWith('switch.')?(slots[active].secondary?'1':'0'):$('sensor-presentation').value;changed()};
 function move(delta){if(busy)return;const target=active+delta;[slots[active],slots[target]]=[slots[target],slots[active]];active=target;changed();search()}
 $('add-slot').onclick=()=>{if(busy||visibleSlots>=MAX_SLOTS)return;active=visibleSlots++;slotTab='display';render();search();refreshPreview()};
@@ -481,6 +536,7 @@ $('theme').onchange=()=>{const theme=$('theme').value;if(theme==='system')delete
  await ha.finishLogin();const auth=ha.read('onx.ha.auth');if(auth)$('ha-url').value=auth.base;browserStatus();render();search();if(auth)await refreshCatalogue();else message('Knob settings loaded. Sign in to Home Assistant to browse entities.');await refreshPreview();
  }catch(error){if(!initialized)deviceStatus(false);message(error.message,true);render();browserStatus()}
  document.addEventListener('visibilitychange',()=>{if(!document.hidden){refreshStatus();refreshPreview()}});setInterval(()=>{if(slots[active].entity.startsWith('media_player.')||Date.now()-lastPreviewAt>=2000)refreshPreview()},500);setInterval(()=>{if(!document.hidden)refreshStatus()},30000);
+ loadFeeds();setInterval(()=>{if(!document.hidden&&!feedBusy)loadFeeds()},15000);
 })();
 })();
 )ONXJS";

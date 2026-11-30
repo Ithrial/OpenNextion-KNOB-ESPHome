@@ -14,13 +14,16 @@ const { chromium } = require('playwright');
    {entity:'select.office_mode',name:'Office mode',area:'Office'},
    {entity:'binary_sensor.front_door',name:'Front door',area:'Hallway'},
    {entity:'script.comfort',name:'Comfort scene',area:'Living room'},
-   {entity:'automation.welcome',name:'Welcome home',area:'Hallway'}
+   {entity:'automation.welcome',name:'Welcome home',area:'Hallway'},
+   {entity:'timer.tea',name:'Tea timer',area:'Kitchen'},
+   {entity:'sensor.zero_maria_timers',name:'Maria timers',area:'',state:'idle',attributes:{timers:[],count:0}}
   ];
   const slots = Array.from({length:10},()=>({entity:'',name:'',action:''}));
   slots[9]={entity:'fan.office',name:'Office fan',action:'',icon:'',iconOverride:'0'};
   slots[7]={entity:'climate.calentador',name:'Calentador',action:''};
   slots[8]={entity:'media_player.bedroom',name:'Bedroom',action:''};
   const results = new Map(); let ticket=0, failSave=false, saved=[],iconUpdates=[],savedSettings=[];
+  const feedSources=['sensor.kitchen_timer_feed'],feedChanges=[];
   const presetStore={presets:[],active:'',applying:'',capacity:8,remaining:0},presetOps=[];
   await page.route('http://knob.test/**',async route=>{
    const request=route.request(),url=new URL(request.url());
@@ -59,6 +62,8 @@ const { chromium } = require('playwright');
      return detail;
     })};
     else if(values.get('op')==='icon'){iconUpdates.push(Object.fromEntries(values));Object.assign(slots[Number(values.get('slot'))],{icon:values.get('icon'),iconOverride:values.get('icon_override')});result={ok:true}}
+    else if(values.get('op')==='timer_feeds')result={known:true,max:4,error:'',sources:feedSources};
+    else if(values.get('op')==='timer_feeds_set'){const e=values.get('entity');feedChanges.push(values.get('action')+':'+e);if(values.get('action')==='add'&&!feedSources.includes(e))feedSources.push(e);if(values.get('action')==='remove'&&feedSources.includes(e))feedSources.splice(feedSources.indexOf(e),1);result={queued:true}}
     else if(values.get('op')==='settings'){savedSettings.push(Object.fromEntries(values));result={ok:true}}
     else if(values.get('op')==='settings_state')result={brightness:'100',standby:'300',sensitivity:'2',sleep_enabled:'0',sleep_start:'23:00',sleep_end:'07:00',sleep_timeout:'300'};
     else if(values.get('op')==='save'){
@@ -189,6 +194,29 @@ const { chromium } = require('playwright');
    assert.equal(saved.at(-1).action,entity);
   }
   assert.match(await page.locator('#press-hint').textContent(),/Playing\/paused: play\/pause.*Comfort scene/);
+
+  // Timers section: timers kept off the carousel, and the integration's timer feeds (synced with Home Assistant).
+  assert.equal(await page.locator('#timer-hidden').count(),0,'The hide-timer checkbox is replaced by the Timers section');
+  await page.locator('#timer-list [data-feed="sensor.kitchen_timer_feed"]').waitFor();
+  await page.locator('#add-timer').click();
+  assert.equal(await page.locator('#results').getByRole('button',{name:/Comfort scene/}).count(),0,'Only timers and sensors are offered');
+  await page.locator('#results').getByRole('button',{name:/Tea timer/}).click();
+  await page.locator('#timer-list [data-timer="timer.tea"]').waitFor();
+  assert.equal(await page.locator('#slots').getByRole('button',{name:/Tea timer/}).count(),0,'A timer in Timers is not a carousel slot');
+  assert.match(await page.locator('#slot-title').textContent(),/^Timer · Tea timer/);
+  await page.locator('#save').click();
+  await page.getByRole('status').filter({hasText:'1 slot saved.'}).waitFor();
+  assert.equal(saved.at(-1).entity,'timer.tea');assert.equal(saved.at(-1).timer_hidden,'1');
+  await page.locator('#add-timer').click();
+  await page.locator('#results').getByRole('button',{name:/Maria timers/}).click();
+  await page.locator('#timer-list [data-feed="sensor.zero_maria_timers"]').waitFor();
+  assert(!saved.some(s=>s.entity==='sensor.zero_maria_timers'),'A feed is not stored in a slot');
+  await page.locator('[data-feed="sensor.kitchen_timer_feed"]').click();
+  await page.locator('[data-feed="sensor.kitchen_timer_feed"]').waitFor({state:'detached'});
+  assert.deepEqual(feedChanges,['add:sensor.zero_maria_timers','remove:sensor.kitchen_timer_feed']);
+  await page.locator('[data-timer="timer.tea"]').click();
+  assert.equal(await page.locator('#timer-list [data-timer]').count(),0);
+  await page.getByRole('button',{name:'Slot 9: Bedroom',exact:true}).click();
 
   await page.getByRole('button',{name:'Device settings',exact:true}).click();
   assert.equal(await page.locator('#standby-scope').inputValue(),'main');
