@@ -62,14 +62,15 @@ struct NormalLightFeedbackWindow {
   std::string pending_max_mireds_value{};
 };
 
-static auto &normal_light_feedback_windows =
-    onx_memory::psram_object<std::array<NormalLightFeedbackWindow, custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT>>();
+static onx_memory::PagedArray<NormalLightFeedbackWindow, custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT>
+    normal_light_feedback_windows{};
 
 inline bool normal_light_feedback_window_active(size_t ui_slot) {
-  if (ui_slot >= normal_light_feedback_windows.size()) {
+  const auto *window = normal_light_feedback_windows.find(ui_slot);
+  if (window == nullptr) {
     return false;
   }
-  return static_cast<int32_t>(normal_light_feedback_windows[ui_slot].deadline_ms - millis()) > 0;
+  return static_cast<int32_t>(window->deadline_ms - millis()) > 0;
 }
 
 inline void begin_normal_light_feedback_window(size_t ui_slot, uint8_t target_mask, bool target_power,
@@ -156,13 +157,13 @@ inline const std::array<const char *, 12> &weather_attributes() {
   return attrs;
 }
 
-inline std::array<std::string, 20> &automation_last_triggered_values() {
-  static auto &values = onx_memory::psram_object<std::array<std::string, 20>>();
+inline onx_memory::PagedArray<std::string, onx_memory::ENTRY_COUNT> &automation_last_triggered_values() {
+  static onx_memory::PagedArray<std::string, onx_memory::ENTRY_COUNT> values{};
   return values;
 }
 
-inline std::array<std::string, 20> &automation_last_triggered_entity_ids() {
-  static auto &entity_ids = onx_memory::psram_object<std::array<std::string, 20>>();
+inline onx_memory::PagedArray<std::string, onx_memory::ENTRY_COUNT> &automation_last_triggered_entity_ids() {
+  static onx_memory::PagedArray<std::string, onx_memory::ENTRY_COUNT> entity_ids{};
   return entity_ids;
 }
 
@@ -374,7 +375,7 @@ struct EntityDetailState {
   std::vector<ExternalTimer> external_timers;
   float minimum{NAN}, maximum{NAN}, step{NAN}, humidity_min{NAN}, humidity_max{NAN};
 };
-static onx_memory::StateArray<EntityDetailState, custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT> entity_details{};
+static onx_memory::PagedArray<EntityDetailState, custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT> entity_details{};
 static constexpr size_t COMPANION_TIMER_SLOTS = 4;
 static std::array<EntityDetailState, COMPANION_TIMER_SLOTS> companion_timers{};
 
@@ -386,8 +387,8 @@ inline float detail_number(const std::string &value) {
 
 inline EntityDetailState *entity_detail(const std::string &entity_id) {
   if (entity_id.empty()) return nullptr;
-  for (auto &detail : entity_details)
-    if (detail.entity_id == entity_id) return &detail;
+  for (size_t i = 0; i < entity_details.allocated_limit(); ++i)
+    if (auto *detail = entity_details.find(i); detail != nullptr && detail->entity_id == entity_id) return detail;
   for (auto &detail : companion_timers)
     if (detail.entity_id == entity_id) return &detail;
   return nullptr;
@@ -1159,7 +1160,7 @@ inline void subscribe_field(esphome::api::APIServer *api_server, size_t slot, co
 
 inline void subscribe_secondary(esphome::api::APIServer *api_server,size_t slot,const std::string &primary) {
 #ifdef USE_API_HOMEASSISTANT_STATES
-  if(slot>=20)return;
+  if(slot>=custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT)return;
   const auto who=onx_subs::owner(onx_subs::Kind::SECONDARY,slot);
   const auto &config=onx_sensor_view::configs[slot];
   if(!api_server || primary.empty() || primary!=config.primary || !config.secondary[0]) {onx_subs::registry.release(who);return;}
@@ -1181,8 +1182,10 @@ inline void subscribe_secondary(esphome::api::APIServer *api_server,size_t slot,
 #endif
 }
 inline void sample_sensor_history(time_t now) {
-  for(size_t i=0;i<20;++i) {
-    const auto &c=onx_sensor_view::configs[i];if(!c.graph || custom_logic::cached_device_entity_id(i)!=c.primary)continue;
+  for(size_t i=0;i<onx_sensor_view::configs.allocated_limit();++i) {
+    const auto *cp=onx_sensor_view::configs.find(i);
+    if(!cp || !cp->graph || custom_logic::cached_device_entity_id(i)!=cp->primary)continue;
+    const auto &c=*cp;
     auto &s=onx_sensor_view::states[i];s.bind(c);
     if(std::string(c.primary).rfind("switch.",0)==0) {
       if(s.received && s.available && (s.unit=="W" || s.unit=="kWh"))s.sample(now,detail_number(s.value));
@@ -1195,7 +1198,7 @@ inline void sample_sensor_history(time_t now) {
 
 inline void subscribe_gesture_feedback(esphome::api::APIServer *api,size_t slot,const std::string &primary) {
 #ifdef USE_API_HOMEASSISTANT_STATES
-  if(slot>=20)return;
+  if(slot>=custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT)return;
   const auto who=onx_subs::owner(onx_subs::Kind::GESTURE,slot);
   const auto &config=onx_gesture::configs[slot];
   bool enabled=!primary.empty() && primary==config.entity && (config.events || config.responses || config.feedback[0]);
@@ -1241,7 +1244,7 @@ inline void release_slot(size_t slot) {
   if(slot>=custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT)return;
   for(auto kind:{onx_subs::Kind::PRIMARY,onx_subs::Kind::SECONDARY,onx_subs::Kind::GESTURE})
     onx_subs::registry.release(onx_subs::owner(kind,slot));
-  if(slot<20) onx_gesture::states[slot]=onx_gesture::State{};
+  if(slot<custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) onx_gesture::states[slot]=onx_gesture::State{};
   release_slot_runtime(slot,"");
 }
 
@@ -1321,7 +1324,7 @@ inline void tick_subscriptions(esphome::api::APIServer *api) {
 
 // Recovery reads use existing callbacks and one-shot Native API requests. They do not
 // add subscriptions, reconnect Wi-Fi, replay actions, or grow the subscription table.
-inline auto &recovery_policy = onx_memory::psram_object<std::array<onx_recovery::Retry, 20>>();
+inline onx_memory::PagedArray<onx_recovery::Retry, custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT> recovery_policy{};
 inline std::vector<std::string> recovery_queue;
 inline std::string recovering_entity;
 inline size_t recovery_cursor{0};
@@ -1340,13 +1343,17 @@ inline bool queue_entity_refresh(const std::string &entity, bool manual) {
 inline void recover_entity_states(esphome::api::APIServer *api, bool connected) {
 #ifdef USE_API_HOMEASSISTANT_STATES
   const uint32_t now = millis();
-  static auto &secondary_recovery = onx_memory::psram_object<std::array<onx_recovery::Retry,20>>();
+  static onx_memory::PagedArray<onx_recovery::Retry, custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT> secondary_recovery{};
   if (!api || !connected) {
     recovery_queue.clear(); recovering_entity.clear(); recovery_cursor = 0;
-    for (auto &retry : recovery_policy) { retry.since = now; retry.delay = 10000; }
+    const size_t limit = recovery_policy.allocated_limit();
+    for (size_t i = 0; i < limit; ++i) {
+      if (auto *retry = recovery_policy.find(i)) { retry->since = now; retry->delay = 10000; }
+    }
     return;
   }
-  for (size_t slot = 0; slot < recovery_policy.size(); ++slot) {
+  const size_t active_slots = custom_logic::active_slot_limit();
+  for (size_t slot = 0; slot < active_slots; ++slot) {
     const auto entity = custom_logic::cached_device_entity_id(slot);
     const auto *detail = entity_detail(entity);
     const bool ready = detail != nullptr && detail->received && detail->available;
@@ -1355,8 +1362,10 @@ inline void recover_entity_states(esphome::api::APIServer *api, bool connected) 
       recovery_policy[slot].attempted(now);
     }
   }
-  for(size_t i=0;i<20;++i) {
-    const auto &c=onx_sensor_view::configs[i];const auto &s=onx_sensor_view::states[i];
+  for(size_t i=0;i<onx_sensor_view::configs.allocated_limit();++i) {
+    const auto *cp=onx_sensor_view::configs.find(i);
+    if(!cp)continue;
+    const auto &c=*cp;const auto &s=onx_sensor_view::states[i];
     if(custom_logic::cached_device_entity_id(i)!=c.primary)continue;
     if(secondary_recovery[i].due(c.secondary,s.received&&s.available,now)) {
       queue_entity_refresh(c.secondary,false);secondary_recovery[i].attempted(now);
@@ -1368,9 +1377,11 @@ inline void recover_entity_states(esphome::api::APIServer *api, bool connected) 
     recovery_cursor = 0; recovery_started_ms = now;
   }
   bool still_selected = custom_logic::cached_standby_weather_entity_id == recovering_entity;
-  for (size_t slot = 0; slot < recovery_policy.size(); ++slot)
+  for (size_t slot = 0; slot < active_slots; ++slot) {
+    const auto *sc = onx_sensor_view::configs.find(slot);
     still_selected |= custom_logic::cached_device_entity_id(slot) == recovering_entity ||
-        (custom_logic::cached_device_entity_id(slot)==onx_sensor_view::configs[slot].primary && recovering_entity==onx_sensor_view::configs[slot].secondary);
+        (sc != nullptr && custom_logic::cached_device_entity_id(slot)==sc->primary && recovering_entity==sc->secondary);
+  }
   if (!still_selected || now - recovery_started_ms > 15000) { recovering_entity.clear(); return; }
   const auto &subscriptions = api->get_state_subs();
   while (recovery_cursor < subscriptions.size()) {
@@ -1488,7 +1499,7 @@ inline void subscribe_device_config_entities_from_selects(esphome::select::Selec
   subscribe_entity(api_server, 7, entity_id_from_select(device8_select));
   subscribe_entity(api_server, 8, entity_id_from_select(device9_select));
   subscribe_entity(api_server, 9, entity_id_from_select(device10_select));
-  for(size_t slot=10;slot<custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT;++slot) {
+  for(size_t slot=10;slot<custom_logic::active_slot_limit();++slot) {
     custom_logic::load_device_config_if_needed(slot);
     subscribe_entity(api_server,slot,custom_logic::cached_device_entity_id(slot));
   }

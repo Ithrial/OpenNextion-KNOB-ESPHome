@@ -13,7 +13,7 @@ check() {
     return 1
   fi
 }
-for name in control_state display_settings media_state icon_state icon_raster timer_state assist_external config_rules subscriptions; do
+for name in control_state display_settings media_state icon_state icon_raster timer_state assist_external config_rules subscriptions paged_memory; do
   if check c++ -std=c++17 "tests/test_${name}.cpp" -o "$output_dir/$name"; then
     check "$output_dir/$name"
   fi

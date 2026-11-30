@@ -19,7 +19,7 @@ template<typename F> inline std::string build_json(F &&fill) {
   fill(doc.template to<JsonObject>());
   if (doc.overflowed()) return "{\"error\":\"Not enough memory to build configuration response\"}";
   const size_t size = measureJson(doc);
-  if (size > 65536) return "{\"error\":\"Configuration response exceeds size limit\"}";
+  if (size > 131072) return "{\"error\":\"Configuration response exceeds size limit\"}";
   // Serialize into the PSRAM response buffer; ConfigWeb sends it without a copy.
   auto &body = esphome::onx_config_web::large_body();
   body.clear();
@@ -144,36 +144,50 @@ inline bool save_media_clock(const std::string &value) {
 
 // Keep subscriptions and compact runtime indices intact; hide only carousel entries.
 struct TimerVisibility { char entity[129]{}; bool hidden{false}; };
-inline auto &timer_visibility=onx_memory::psram_object<std::array<TimerVisibility,20>>();
-inline std::array<esphome::ESPPreferenceObject,20> timer_visibility_preferences;
-inline bool timer_visibility_loaded=false;
-inline void load_timer_visibility() {
-  if(timer_visibility_loaded || esphome::global_preferences==nullptr)return;
-  for(size_t i=0;i<20;++i) {
-    timer_visibility_preferences[i]=esphome::global_preferences->make_preference<TimerVisibility>(
-        esphome::fnv1_hash("onx.timer.visibility.v1."+std::to_string(i)));
-    TimerVisibility saved{};
-    if(timer_visibility_preferences[i].load(&saved)) {
-      saved.entity[128]=0;
-      if(onx_config::valid_entity(saved.entity))timer_visibility[i]=saved;
-    }
+inline onx_memory::PagedArray<TimerVisibility,onx_memory::ENTRY_COUNT> timer_visibility{};
+inline onx_memory::PagedArray<esphome::ESPPreferenceObject,onx_memory::ENTRY_COUNT> timer_visibility_preferences{};
+inline size_t timer_visibility_loaded_limit=0;
+inline void load_timer_visibility_slot(size_t i) {
+  if(esphome::global_preferences==nullptr || i>=onx_memory::ENTRY_COUNT)return;
+  timer_visibility_preferences[i]=esphome::global_preferences->make_preference<TimerVisibility>(
+      esphome::fnv1_hash("onx.timer.visibility.v1."+std::to_string(i)));
+  TimerVisibility saved{};
+  if(timer_visibility_preferences[i].load(&saved)) {
+    saved.entity[128]=0;
+    if(onx_config::valid_entity(saved.entity))timer_visibility[i]=saved;
   }
-  timer_visibility_loaded=true;
+}
+inline void load_timer_visibility() {
+  if(esphome::global_preferences==nullptr)return;
+  const size_t limit=custom_logic::active_slot_limit();
+  for(size_t i=timer_visibility_loaded_limit;i<limit;++i)load_timer_visibility_slot(i);
+  if(limit>timer_visibility_loaded_limit)timer_visibility_loaded_limit=limit;
 }
 inline bool timer_hidden(size_t slot,const std::string &entity) {
   load_timer_visibility();
-  return slot<20 && !entity.empty() && timer_visibility[slot].hidden && entity==timer_visibility[slot].entity;
+  if(slot>=onx_memory::ENTRY_COUNT || entity.empty())return false;
+  const auto *tv=timer_visibility.find(slot);
+  return tv!=nullptr && tv->hidden && entity==tv->entity;
 }
 inline bool save_timer_visibility(size_t slot,const std::string &entity,bool hidden) {
   load_timer_visibility();
-  if(!timer_visibility_loaded || slot>=20)return false;
+  if(esphome::global_preferences==nullptr || slot>=onx_memory::ENTRY_COUNT)return false;
+  if(slot>=timer_visibility_loaded_limit) {
+    timer_visibility_preferences[slot]=esphome::global_preferences->make_preference<TimerVisibility>(
+        esphome::fnv1_hash("onx.timer.visibility.v1."+std::to_string(slot)));
+  }
+  const auto *existing=timer_visibility.find(slot);
+  if(!hidden && (existing==nullptr || !existing->hidden))return true;
   TimerVisibility next{};
   snprintf(next.entity,sizeof(next.entity),"%s",entity.c_str());next.hidden=hidden;
   if(!timer_visibility_preferences[slot].save(&next)||!esphome::global_preferences->sync())return false;
-  timer_visibility[slot]=next;return true;
+  timer_visibility[slot]=next;
+  if(!entity.empty())custom_logic::note_slot_used(slot);
+  return true;
 }
 inline bool carousel_hidden(int ui_slot) {
-  for(size_t slot=0;slot<20;++slot)
+  const size_t limit=custom_logic::active_slot_limit();
+  for(size_t slot=0;slot<limit;++slot)
     if(custom_logic::normal_ui_slot_for_device_config_slot(slot)==static_cast<size_t>(ui_slot))
       return timer_hidden(slot,custom_logic::cached_device_entity_id(slot));
   return false;
@@ -207,37 +221,52 @@ inline int carousel_position(int index) {
   return visible;
 }
 
-inline bool sensor_configs_loaded=false;
-inline std::array<esphome::ESPPreferenceObject,20> sensor_preferences;
-inline void load_sensor_configs() {
-  if(sensor_configs_loaded || esphome::global_preferences==nullptr)return;
-  for(size_t i=0;i<20;++i) {
-    const auto key="onx.sensor.v1."+std::to_string(i);
-    sensor_preferences[i]=esphome::global_preferences->make_preference<onx_sensor_view::Config>(esphome::fnv1_hash(key.c_str()));
-    onx_sensor_view::Config saved{};
-    if(sensor_preferences[i].load(&saved)) {
-      saved.primary[128]=saved.secondary[128]=saved.text[160]=0;
-      if((!saved.primary[0]||onx_config::valid_entity(saved.primary)) && (!saved.secondary[0]||onx_config::valid_entity(saved.secondary)) && saved.graph<=1)
-        onx_sensor_view::configs[i]=saved;
+inline size_t sensor_configs_loaded_limit=0;
+inline onx_memory::PagedArray<esphome::ESPPreferenceObject,onx_memory::ENTRY_COUNT> sensor_preferences{};
+inline void load_sensor_config_slot(size_t i) {
+  if(esphome::global_preferences==nullptr || i>=onx_memory::ENTRY_COUNT)return;
+  const auto key="onx.sensor.v1."+std::to_string(i);
+  sensor_preferences[i]=esphome::global_preferences->make_preference<onx_sensor_view::Config>(esphome::fnv1_hash(key.c_str()));
+  onx_sensor_view::Config saved{};
+  if(sensor_preferences[i].load(&saved)) {
+    saved.primary[128]=saved.secondary[128]=saved.text[160]=0;
+    if((!saved.primary[0]||onx_config::valid_entity(saved.primary)) && (!saved.secondary[0]||onx_config::valid_entity(saved.secondary)) && saved.graph<=1) {
+      onx_sensor_view::configs[i]=saved;
+      onx_sensor_view::states[i].bind(onx_sensor_view::configs[i]);
     }
-    onx_sensor_view::states[i].bind(onx_sensor_view::configs[i]);
   }
-  sensor_configs_loaded=true;
+}
+inline void load_sensor_configs() {
+  if(esphome::global_preferences==nullptr)return;
+  const size_t limit=custom_logic::active_slot_limit();
+  for(size_t i=sensor_configs_loaded_limit;i<limit;++i)load_sensor_config_slot(i);
+  if(limit>sensor_configs_loaded_limit)sensor_configs_loaded_limit=limit;
 }
 inline bool save_sensor_config(size_t i,const std::string &primary,const std::string &secondary,const std::string &text,bool graph) {
-  load_sensor_configs();if(!sensor_configs_loaded||i>=20)return false;
+  load_sensor_configs();if(esphome::global_preferences==nullptr||i>=onx_memory::ENTRY_COUNT)return false;
+  const bool eff_graph=primary.rfind("switch.",0)==0 ? !secondary.empty() : graph;
+  const std::string eff_text=text.empty()?"{value}":text;
+  const auto *existing=onx_sensor_view::configs.find(i);
+  if(secondary.empty() && !eff_graph && eff_text=="{value}" && (existing==nullptr || (!existing->secondary[0] && !existing->graph))) return true;
+  if(i>=sensor_configs_loaded_limit) {
+    const auto key="onx.sensor.v1."+std::to_string(i);
+    sensor_preferences[i]=esphome::global_preferences->make_preference<onx_sensor_view::Config>(esphome::fnv1_hash(key.c_str()));
+  }
   onx_sensor_view::Config next{};
   snprintf(next.primary,sizeof(next.primary),"%s",primary.c_str());snprintf(next.secondary,sizeof(next.secondary),"%s",secondary.c_str());
-  snprintf(next.text,sizeof(next.text),"%s",text.empty()?"{value}":text.c_str());next.graph=primary.rfind("switch.",0)==0 ? !secondary.empty() : graph;
+  snprintf(next.text,sizeof(next.text),"%s",eff_text.c_str());next.graph=eff_graph;
   if(!sensor_preferences[i].save(&next)||!esphome::global_preferences->sync())return false;
-  onx_sensor_view::configs[i]=next;onx_sensor_view::states[i].bind(next);return true;
+  onx_sensor_view::configs[i]=next;onx_sensor_view::states[i].bind(next);
+  if(!primary.empty())custom_logic::note_slot_used(i);
+  return true;
 }
 
-inline bool playlists_loaded=false;
-inline esphome::ESPPreferenceObject playlist_preferences[20];
+inline size_t playlists_loaded_limit=0;
+inline onx_memory::PagedArray<esphome::ESPPreferenceObject,onx_memory::ENTRY_COUNT> playlist_preferences{};
 inline void load_playlists() {
-  if(playlists_loaded || esphome::global_preferences==nullptr) return;
-  for(size_t i=0;i<20;++i) {
+  if(esphome::global_preferences==nullptr) return;
+  const size_t limit=custom_logic::active_slot_limit();
+  for(size_t i=playlists_loaded_limit;i<limit;++i) {
     playlist_preferences[i]=esphome::global_preferences->make_preference<onx_playlist::Config>(esphome::fnv1_hash("onx.playlists.v1."+std::to_string(i)));
     onx_playlist::Config saved{};
     if(!playlist_preferences[i].load(&saved) || saved.magic!=0x4F4E5851 || saved.count>onx_playlist::MAX_ENTRIES) continue;
@@ -249,7 +278,7 @@ inline void load_playlists() {
     for(size_t j=0;j<saved.count;++j) valid=valid && saved.entries[j].name[0] && onx_playlist::action_valid(saved.entries[j].action);
     if(valid) onx_playlist::configs[i]=saved;
   }
-  playlists_loaded=true;
+  if(limit>playlists_loaded_limit) playlists_loaded_limit=limit;
 }
 inline bool parse_playlists(const std::string &entity,const std::string &raw,onx_playlist::Config &next) {
   if(raw.empty()) return true; // Old clients clear the list when saving a slot.
@@ -268,25 +297,33 @@ inline bool parse_playlists(const std::string &entity,const std::string &raw,onx
 }
 inline bool save_playlists(size_t slot,const onx_playlist::Config &next) {
   load_playlists();
-  if(!playlists_loaded || slot>=20) return false;
+  if(esphome::global_preferences==nullptr || slot>=onx_memory::ENTRY_COUNT) return false;
+  const auto *existing=onx_playlist::configs.find(slot);
+  if(next.count==0 && (existing==nullptr || existing->count==0)) return true;
+  if(slot>=playlists_loaded_limit) {
+    playlist_preferences[slot]=esphome::global_preferences->make_preference<onx_playlist::Config>(esphome::fnv1_hash("onx.playlists.v1."+std::to_string(slot)));
+  }
   if(!playlist_preferences[slot].save(&next) || !esphome::global_preferences->sync()) return false;
   onx_playlist::configs[slot]=next;
   onx_playlist::browser.clear();
+  if(next.entity[0]) custom_logic::note_slot_used(slot);
   return true;
 }
 inline const onx_playlist::Config *playlists_for_ui(int ui_slot,const std::string &entity) {
   load_playlists();
-  for(size_t i=0;i<20;++i) {
-    const auto &config=onx_playlist::configs[i];
-    if(custom_logic::normal_ui_slot_for_device_config_slot(i)==static_cast<size_t>(ui_slot) && entity==config.entity && config.count) return &config;
+  const size_t limit=custom_logic::active_slot_limit();
+  for(size_t i=0;i<limit;++i) {
+    const auto *config=onx_playlist::configs.find(i);
+    if(config!=nullptr && custom_logic::normal_ui_slot_for_device_config_slot(i)==static_cast<size_t>(ui_slot) && entity==config->entity && config->count) return config;
   }
   return nullptr;
 }
-inline bool gestures_loaded=false;
-inline std::array<esphome::ESPPreferenceObject,20> gesture_preferences;
+inline size_t gestures_loaded_limit=0;
+inline onx_memory::PagedArray<esphome::ESPPreferenceObject,onx_memory::ENTRY_COUNT> gesture_preferences{};
 inline void load_gestures() {
-  if(gestures_loaded || esphome::global_preferences==nullptr)return;
-  for(size_t i=0;i<20;++i) {
+  if(esphome::global_preferences==nullptr)return;
+  const size_t limit=custom_logic::active_slot_limit();
+  for(size_t i=gestures_loaded_limit;i<limit;++i) {
     gesture_preferences[i]=esphome::global_preferences->make_preference<onx_gesture::Config>(esphome::fnv1_hash("onx.gestures.v2."+std::to_string(i)));
     onx_gesture::Config saved{};
     if(!gesture_preferences[i].load(&saved)) {
@@ -302,7 +339,7 @@ inline void load_gestures() {
     for(auto &action:saved.actions) {action[128]=0;valid=valid && onx_config::valid_action(action);}
     if(valid)onx_gesture::configs[i]=saved;
   }
-  gestures_loaded=true;
+  if(limit>gestures_loaded_limit)gestures_loaded_limit=limit;
 }
 inline bool parse_gestures(const std::string &entity,const std::string &raw,onx_gesture::Config &next) {
   snprintf(next.entity,sizeof(next.entity),"%s",entity.c_str());
@@ -332,20 +369,32 @@ inline bool parse_gestures(const std::string &entity,const std::string &raw,onx_
   next.step=step;return true;
 }
 inline bool save_gestures(size_t slot,const onx_gesture::Config &next) {
-  load_gestures();if(!gestures_loaded || slot>=20)return false;
+  load_gestures();if(esphome::global_preferences==nullptr || slot>=onx_memory::ENTRY_COUNT)return false;
+  const auto *existing=onx_gesture::configs.find(slot);
+  const bool next_empty=!next.actions[0][0] && !next.actions[1][0] && !next.actions[2][0] && !next.actions[3][0] &&
+                        !next.feedback[0] && next.popup && !next.responses && !next.press_responses && !next.events && next.step==1;
+  if(next_empty && existing==nullptr)return true;
+  if(slot>=gestures_loaded_limit) {
+    gesture_preferences[slot]=esphome::global_preferences->make_preference<onx_gesture::Config>(esphome::fnv1_hash("onx.gestures.v2."+std::to_string(slot)));
+  }
   if(!gesture_preferences[slot].save(&next) || !esphome::global_preferences->sync())return false;
-  const bool same=std::string(next.entity)==onx_gesture::configs[slot].entity && std::string(next.feedback)==onx_gesture::configs[slot].feedback;
-  const uint32_t next_token=onx_gesture::states[slot].token+1;
+  const bool same=existing!=nullptr && std::string(next.entity)==existing->entity && std::string(next.feedback)==existing->feedback;
+  const uint32_t next_token=(onx_gesture::states.find(slot)?onx_gesture::states[slot].token:0)+1;
   onx_gesture::configs[slot]=next;
   if(!same)onx_gesture::states[slot]={};
   onx_gesture::states[slot].token=next_token;onx_gesture::states[slot].feedback_ms=0;
-  onx_gesture::clear_pending();return true;
+  onx_gesture::clear_pending();
+  if(next.entity[0])custom_logic::note_slot_used(slot);
+  return true;
 }
 inline int gesture_slot_for_ui(int ui_slot) {
   load_gestures();
-  for(size_t i=0;i<20;++i)
-    if(custom_logic::normal_ui_slot_for_device_config_slot(i)==static_cast<size_t>(ui_slot) &&
-        !custom_logic::cached_device_entity_id(i).empty() && custom_logic::cached_device_entity_id(i)==onx_gesture::configs[i].entity)return i;
+  const size_t limit=custom_logic::active_slot_limit();
+  for(size_t i=0;i<limit;++i) {
+    const auto *cfg=onx_gesture::configs.find(i);
+    if(cfg!=nullptr && custom_logic::normal_ui_slot_for_device_config_slot(i)==static_cast<size_t>(ui_slot) &&
+        !custom_logic::cached_device_entity_id(i).empty() && custom_logic::cached_device_entity_id(i)==cfg->entity)return i;
+  }
   return -1;
 }
 
@@ -353,63 +402,96 @@ struct PressBinding {
   char source[MAX_HA_ENTITY_ID_LENGTH + 1]{};
   char action[MAX_HA_ENTITY_ID_LENGTH + 1]{};
 };
-struct StoredBindings {
+struct StoredPressBindingSlot {
   uint32_t magic{0x4F4E5850};
-  PressBinding slots[20]{};
+  PressBinding binding{};
 };
-static StoredBindings &bindings = onx_memory::psram_object<StoredBindings>();
-static esphome::ESPPreferenceObject preference;
-static bool loaded = false;
+static onx_memory::PagedArray<PressBinding, onx_memory::ENTRY_COUNT> bindings{};
+static onx_memory::PagedArray<esphome::ESPPreferenceObject, onx_memory::ENTRY_COUNT> binding_preferences{};
+static size_t bindings_loaded_limit = 0;
 inline void load() {
-  if (loaded || esphome::global_preferences == nullptr) return;
-  preference = esphome::global_preferences->make_preference<StoredBindings>(esphome::fnv1_hash("onx.press_bindings.v2"));
-  auto stored_buffer=custom_logic::make_ram_allocated<StoredBindings>();
-  if(!stored_buffer)return;
-  auto &stored=*stored_buffer;
-  bool restored=preference.load(&stored) && stored.magic==bindings.magic;
-  if(!restored) {
-    struct LegacyBindings {uint32_t magic;PressBinding slots[10];};
-    auto legacy_pref=esphome::global_preferences->make_preference<LegacyBindings>(esphome::fnv1_hash("onx.press_bindings.v1"));
-    auto legacy_buffer=custom_logic::make_ram_allocated<LegacyBindings>();
-    if(!legacy_buffer)return;
-    auto &legacy=*legacy_buffer;
-    if(legacy_pref.load(&legacy) && legacy.magic==bindings.magic) {
-      std::copy(std::begin(legacy.slots),std::end(legacy.slots),std::begin(stored.slots));
-      restored=true;
+  if (esphome::global_preferences == nullptr) return;
+  const bool first_load = bindings_loaded_limit == 0;
+  const size_t limit = custom_logic::active_slot_limit();
+  bool any_v4 = false;
+  for (size_t i = bindings_loaded_limit; i < limit; ++i) {
+    binding_preferences[i] = esphome::global_preferences->make_preference<StoredPressBindingSlot>(
+        esphome::fnv1_hash("onx.press.v4." + std::to_string(i)));
+    StoredPressBindingSlot stored{};
+    if (binding_preferences[i].load(&stored) && stored.magic == 0x4F4E5850) {
+      any_v4 = true;
+      stored.binding.source[MAX_HA_ENTITY_ID_LENGTH] = '\0';
+      stored.binding.action[MAX_HA_ENTITY_ID_LENGTH] = '\0';
+      if ((!stored.binding.source[0] || onx_config::valid_entity(stored.binding.source) ||
+           custom_logic::is_local_hmi_gpio_switch_preset_option(stored.binding.source)) &&
+          onx_config::valid_press_action(stored.binding.source, stored.binding.action)) {
+        bindings[i] = stored.binding;
+      } else {
+        bindings[i] = {};
+      }
     }
   }
-  if (restored) {
-    for (auto &slot : stored.slots) {
-      slot.source[MAX_HA_ENTITY_ID_LENGTH] = '\0'; slot.action[MAX_HA_ENTITY_ID_LENGTH] = '\0';
-      if ((!std::string(slot.source).empty() && !onx_config::valid_entity(slot.source) && !custom_logic::is_local_hmi_gpio_switch_preset_option(slot.source)) || !onx_config::valid_press_action(slot.source,slot.action)) slot = {};
+  if (first_load && !any_v4) {
+    struct LegacyBindings20 { uint32_t magic; PressBinding slots[20]; };
+    struct LegacyBindings10 { uint32_t magic; PressBinding slots[10]; };
+    auto apply_legacy = [&](const PressBinding *slots, size_t count) {
+      for (size_t i = 0; i < count; ++i) {
+        PressBinding b = slots[i];
+        b.source[MAX_HA_ENTITY_ID_LENGTH] = '\0';
+        b.action[MAX_HA_ENTITY_ID_LENGTH] = '\0';
+        if (b.action[0] &&
+            (!b.source[0] || onx_config::valid_entity(b.source) ||
+             custom_logic::is_local_hmi_gpio_switch_preset_option(b.source)) &&
+            onx_config::valid_press_action(b.source, b.action)) {
+          bindings[i] = b;
+        }
+      }
+    };
+    auto v2_pref = esphome::global_preferences->make_preference<LegacyBindings20>(esphome::fnv1_hash("onx.press_bindings.v2"));
+    auto v2_buf = custom_logic::make_ram_allocated<LegacyBindings20>();
+    if (v2_buf && v2_pref.load(v2_buf.get()) && v2_buf->magic == 0x4F4E5850) {
+      apply_legacy(v2_buf->slots, 20);
+    } else {
+      auto v1_pref = esphome::global_preferences->make_preference<LegacyBindings10>(esphome::fnv1_hash("onx.press_bindings.v1"));
+      auto v1_buf = custom_logic::make_ram_allocated<LegacyBindings10>();
+      if (v1_buf && v1_pref.load(v1_buf.get()) && v1_buf->magic == 0x4F4E5850) {
+        apply_legacy(v1_buf->slots, 10);
+      }
     }
-    bindings = stored;
   }
-  loaded = true;
+  if (limit > bindings_loaded_limit) bindings_loaded_limit = limit;
 }
 inline std::string action_for_slot(size_t slot) {
   load();
-  if (slot >= 20) return "";
+  if (slot >= onx_memory::ENTRY_COUNT) return "";
+  const auto *b = bindings.find(slot);
+  if (b == nullptr || !b->action[0]) return "";
   custom_logic::load_device_config_if_needed(slot);
-  return onx_config::binding_matches(bindings.slots[slot].source, custom_logic::cached_device_entity_id(slot))
-             ? bindings.slots[slot].action : "";
+  return onx_config::binding_matches(b->source, custom_logic::cached_device_entity_id(slot)) ? b->action : "";
 }
 inline std::string action_for_ui(int ui_slot) {
-  if (ui_slot < 0 || ui_slot >= 20) return "";
-  for (size_t slot = 0; slot < 20; ++slot)
+  if (ui_slot < 0 || ui_slot >= int(onx_memory::ENTRY_COUNT)) return "";
+  const size_t limit = custom_logic::active_slot_limit();
+  for (size_t slot = 0; slot < limit; ++slot)
     if (custom_logic::normal_ui_slot_for_device_config_slot(slot) == static_cast<size_t>(ui_slot)) return action_for_slot(slot);
   return "";
 }
 inline bool save_action(size_t slot, const std::string &entity, const std::string &action) {
   load();
-  if (!loaded || slot >= 20 || !onx_config::valid_press_action(entity,action)) return false;
-  auto next_buffer=custom_logic::make_ram_allocated<StoredBindings>();
-  if(!next_buffer)return false;
-  auto &next=*next_buffer;next=bindings;
-  custom_logic::copy_string_to_fixed_buffer(entity, next.slots[slot].source);
-  custom_logic::copy_string_to_fixed_buffer(action, next.slots[slot].action);
-  if (!preference.save(&next) || !esphome::global_preferences->sync()) return false;
-  bindings = next;
+  if (esphome::global_preferences == nullptr || slot >= onx_memory::ENTRY_COUNT || !onx_config::valid_press_action(entity, action)) return false;
+  const auto *existing = bindings.find(slot);
+  if (action.empty() && (existing == nullptr || !existing->action[0])) return true;
+  if (existing != nullptr && entity == existing->source && action == existing->action) return true;
+  if (slot >= bindings_loaded_limit) {
+    binding_preferences[slot] = esphome::global_preferences->make_preference<StoredPressBindingSlot>(
+        esphome::fnv1_hash("onx.press.v4." + std::to_string(slot)));
+  }
+  StoredPressBindingSlot stored{};
+  custom_logic::copy_string_to_fixed_buffer(entity, stored.binding.source);
+  custom_logic::copy_string_to_fixed_buffer(action, stored.binding.action);
+  if (!binding_preferences[slot].save(&stored) || !esphome::global_preferences->sync()) return false;
+  bindings[slot] = stored.binding;
+  if (!entity.empty()) custom_logic::note_slot_used(slot);
   return true;
 }
 inline void customize_control_view(int ui_slot,const std::string &entity,onx_detail_view::View &view) {
@@ -436,11 +518,12 @@ struct StoredIcon {
   char entity[129]{}, icon[81]{};
   bool registry_override{false};
 };
-inline bool icons_loaded{false};
-inline esphome::ESPPreferenceObject icon_preferences[20];
+inline size_t icons_loaded_limit{0};
+inline onx_memory::PagedArray<esphome::ESPPreferenceObject, onx_memory::ENTRY_COUNT> icon_preferences{};
 inline void load_icons() {
-  if (icons_loaded || esphome::global_preferences == nullptr) return;
-  for (size_t i = 0; i < 20; ++i) {
+  if (esphome::global_preferences == nullptr) return;
+  const size_t limit = custom_logic::active_slot_limit();
+  for (size_t i = icons_loaded_limit; i < limit; ++i) {
     icon_preferences[i] = esphome::global_preferences->make_preference<StoredIcon>(
         esphome::fnv1_hash("onx.entity_icon.v1." + std::to_string(i)));
     StoredIcon stored;
@@ -452,13 +535,18 @@ inline void load_icons() {
       }
     }
   }
-  icons_loaded = true;
+  if (limit > icons_loaded_limit) icons_loaded_limit = limit;
 }
 inline bool save_icon(size_t slot, const std::string &entity, const std::string &icon, bool override) {
   load_icons();
-  if (!icons_loaded || slot >= 20 || (!icon.empty() && !onx_icon_state::valid_icon(icon))) return false;
-  const auto &existing = onx_icon_state::metadata[slot];
-  if (existing.entity == entity && existing.configured == icon && existing.registry_override == override) return true;
+  if (esphome::global_preferences == nullptr || slot >= onx_memory::ENTRY_COUNT || (!icon.empty() && !onx_icon_state::valid_icon(icon))) return false;
+  const auto *existing = onx_icon_state::metadata.find(slot);
+  if (icon.empty() && !override && (existing == nullptr || (existing->configured.empty() && !existing->registry_override))) return true;
+  if (existing != nullptr && existing->entity == entity && existing->configured == icon && existing->registry_override == override) return true;
+  if (slot >= icons_loaded_limit) {
+    icon_preferences[slot] = esphome::global_preferences->make_preference<StoredIcon>(
+        esphome::fnv1_hash("onx.entity_icon.v1." + std::to_string(slot)));
+  }
   StoredIcon stored;
   custom_logic::copy_string_to_fixed_buffer(entity, stored.entity);
   custom_logic::copy_string_to_fixed_buffer(icon, stored.icon);
@@ -466,49 +554,82 @@ inline bool save_icon(size_t slot, const std::string &entity, const std::string 
   if (!icon_preferences[slot].save(&stored) || !esphome::global_preferences->sync()) return false;
   auto &meta = onx_icon_state::metadata[slot];
   meta.bind(entity); meta.configured = icon; meta.registry_override = override;
+  if (!entity.empty()) custom_logic::note_slot_used(slot);
   return true;
+}
+// Highest active slot count to serialize (trimmed of trailing empty slots).
+inline size_t serialized_slot_count() {
+  const size_t limit = custom_logic::active_slot_limit();
+  size_t last = 0;
+  for (size_t i = 0; i < limit; ++i) {
+    custom_logic::load_device_config_if_needed(i);
+    if (!custom_logic::cached_device_entity_id(i).empty()) last = i + 1;
+  }
+  return std::max<size_t>(1, last);
 }
 // One slot as the configuration page saves it. Presets store the same shape so
 // applying one goes through the regular, validated save path.
 inline void encode_slot(size_t i, JsonObject slot) {
   custom_logic::load_device_config_if_needed(i);
-  slot["entity"] = custom_logic::cached_device_entity_id(i);
-  auto gestures=slot["gestures"].to<JsonObject>();
-  const auto &control=onx_gesture::configs[i];
-  const bool bound=custom_logic::cached_device_entity_id(i)==control.entity;
-  const char *gesture_keys[]={"cw","ccw","holdCw","holdCcw"};
-  for(size_t j=0;j<4;++j)gestures[gesture_keys[j]]=bound?control.actions[j]:"";
-  gestures["feedback"]=bound?control.feedback:"";
-  gestures["popup"]=!bound || control.popup?"1":"0";
-  gestures["responses"]=bound && control.responses?"1":"0";
-  gestures["pressResponses"]=bound && control.press_responses?"1":"0";
-  gestures["events"]=bound && control.events?"1":"0";
-  gestures["step"]=std::to_string(bound?control.step:1);
-  slot["timerHidden"] = timer_hidden(i,custom_logic::cached_device_entity_id(i))?"1":"0";
-  JsonArray playlists=slot["playlists"].to<JsonArray>();
-  const auto &playlist=onx_playlist::configs[i];
-  if(custom_logic::cached_device_entity_id(i)==playlist.entity)
-    for(size_t j=0;j<playlist.count;++j) {
-      auto entry=playlists.add<JsonObject>();entry["name"]=playlist.entries[j].name;entry["action"]=playlist.entries[j].action;
+  const std::string &entity = custom_logic::cached_device_entity_id(i);
+  slot["entity"] = entity;
+  if (entity.empty()) return;
+  const auto *control = onx_gesture::configs.find(i);
+  const bool bound = control != nullptr && entity == control->entity;
+  if (bound) {
+    auto gestures = slot["gestures"].to<JsonObject>();
+    const char *gesture_keys[] = {"cw", "ccw", "holdCw", "holdCcw"};
+    for (size_t j = 0; j < 4; ++j) gestures[gesture_keys[j]] = control->actions[j];
+    gestures["feedback"] = control->feedback;
+    gestures["popup"] = control->popup ? "1" : "0";
+    gestures["responses"] = control->responses ? "1" : "0";
+    gestures["pressResponses"] = control->press_responses ? "1" : "0";
+    gestures["events"] = control->events ? "1" : "0";
+    gestures["step"] = std::to_string(control->step);
+  }
+  if (timer_hidden(i, entity)) slot["timerHidden"] = "1";
+  const auto *playlist = onx_playlist::configs.find(i);
+  if (playlist != nullptr && entity == playlist->entity && playlist->count > 0) {
+    JsonArray playlists = slot["playlists"].to<JsonArray>();
+    for (size_t j = 0; j < playlist->count; ++j) {
+      auto entry = playlists.add<JsonObject>();
+      entry["name"] = playlist->entries[j].name;
+      entry["action"] = playlist->entries[j].action;
     }
-  const auto &sensor=onx_sensor_view::configs[i];
-  const bool same_sensor=custom_logic::cached_device_entity_id(i)==sensor.primary;
-  slot["secondary"] = same_sensor?sensor.secondary:"";
-  slot["secondaryText"] = same_sensor?sensor.text:"{value}";
-  slot["sensorGraph"] = same_sensor&&sensor.graph?"1":"0";
-  const auto &icon = onx_icon_state::metadata[i];
-  const bool same_icon_entity = icon.entity == custom_logic::cached_device_entity_id(i);
-  slot["icon"] = same_icon_entity ? icon.configured : "";
-  slot["iconOverride"] = same_icon_entity && icon.registry_override ? "1" : "0";
-  slot["name"] = custom_logic::ha_entity_title_from_registry_cache(custom_logic::cached_device_entity_id(i));
+  }
+  const auto *sensor = onx_sensor_view::configs.find(i);
+  const bool same_sensor = sensor != nullptr && entity == sensor->primary;
+  if (same_sensor) {
+    if (sensor->secondary[0]) slot["secondary"] = sensor->secondary;
+    if (sensor->text[0] && std::string(sensor->text) != "{value}") slot["secondaryText"] = sensor->text;
+    if (sensor->graph) slot["sensorGraph"] = "1";
+  }
+  const auto *icon = onx_icon_state::metadata.find(i);
+  const bool same_icon_entity = icon != nullptr && icon->entity == entity;
+  if (same_icon_entity && !icon->configured.empty()) slot["icon"] = icon->configured;
+  if (same_icon_entity && icon->registry_override) slot["iconOverride"] = "1";
+  slot["name"] = custom_logic::ha_entity_title_from_registry_cache(entity);
   for (size_t j = 0; j < custom_logic::cached_ha_entities().count; ++j) {
     const auto &entry = custom_logic::cached_ha_entities().entities[j];
-    if (custom_logic::cached_device_entity_id(i) == entry.entity_id) slot["area"] = entry.area_name;
+    if (entity == entry.entity_id) {
+      if (entry.area_name[0]) slot["area"] = entry.area_name;
+      break;
+    }
   }
-  slot["action"] = action_for_slot(i);
-  slot["type"] = custom_logic::cached_device_custom_type(i);
-  slot["typeOption"] = custom_logic::ha_domain_from_entity_id(custom_logic::cached_device_entity_id(i)) == "light" ? custom_logic::light_type_option_from_custom_mask(custom_logic::cached_device_custom_light_capability_mask(i)) : custom_logic::ha_domain_from_entity_id(custom_logic::cached_device_entity_id(i)) == "cover" ? (custom_logic::cached_device_custom_light_capability_mask(i) == 0 ? "Cover (Preset Off)" : "Cover (Preset On)") : custom_logic::cached_device_custom_type(i) == "plug" ? "Plug" : "";
-  slot["actionName"] = custom_logic::ha_entity_title_from_registry_cache(action_for_slot(i));
+  const std::string action = action_for_slot(i);
+  if (!action.empty()) {
+    slot["action"] = action;
+    slot["actionName"] = custom_logic::ha_entity_title_from_registry_cache(action);
+  }
+  const auto &custom_type = custom_logic::cached_device_custom_type(i);
+  if (!custom_type.empty()) slot["type"] = custom_type;
+  const std::string domain = custom_logic::ha_domain_from_entity_id(entity);
+  const std::string type_option = domain == "light"
+      ? custom_logic::light_type_option_from_custom_mask(custom_logic::cached_device_custom_light_capability_mask(i))
+      : domain == "cover"
+      ? (custom_logic::cached_device_custom_light_capability_mask(i) == 0 ? "Cover (Preset Off)" : "Cover (Preset On)")
+      : custom_type == "plug" ? "Plug" : "";
+  if (!type_option.empty()) slot["typeOption"] = type_option;
 }
 inline std::string state(const std::string &host = "", bool wifi_connected = false, bool ha_connected = false, float wifi_rssi = NAN, const std::string &artwork_error = "") {
   custom_logic::load_ha_entities_if_needed();
@@ -559,8 +680,10 @@ inline std::string state(const std::string &host = "", bool wifi_connected = fal
 #ifdef USE_ESP32
     root["reset_reason"] = static_cast<int>(esp_reset_reason());
 #endif
+    root["max_slots"] = onx_memory::ENTRY_COUNT;
     JsonArray slots = root["slots"].to<JsonArray>();
-    for (size_t i = 0; i < 20; ++i) encode_slot(i, slots.add<JsonObject>());
+    const size_t n_slots = serialized_slot_count();
+    for (size_t i = 0; i < n_slots; ++i) encode_slot(i, slots.add<JsonObject>());
   });
 }
 inline bool save_selected_metadata(const esphome::onx_config_web::Query &query) {
@@ -582,7 +705,8 @@ inline bool save_selected_metadata(const esphome::onx_config_web::Query &query) 
     }
     if (entity == query.action) custom_logic::copy_string_to_fixed_buffer(query.action_name, item.friendly_name);
   };
-  for (size_t i = 0; i < 20; ++i) {
+  const size_t limit = custom_logic::active_slot_limit();
+  for (size_t i = 0; i < limit; ++i) {
     custom_logic::load_device_config_if_needed(i);
     add(custom_logic::cached_device_entity_id(i));
     add(action_for_slot(i));

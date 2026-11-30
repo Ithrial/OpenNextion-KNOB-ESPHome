@@ -140,10 +140,19 @@ script:
           id(normal_ha_api_connected) = ha_connected;
           if (!ha_connected) {
             custom_logic_entity_sub::cancel_controls();
-            for(auto &secondary:onx_sensor_view::states){secondary.received=false;secondary.available=false;}
-            for (auto &detail : custom_logic_entity_sub::entity_details) {
-              detail.received = false;
-              detail.available = false;
+            const size_t sec_limit = onx_sensor_view::states.allocated_limit();
+            for (size_t i = 0; i < sec_limit; ++i) {
+              if (auto *secondary = onx_sensor_view::states.find(i)) {
+                secondary->received = false;
+                secondary->available = false;
+              }
+            }
+            const size_t det_limit = custom_logic_entity_sub::entity_details.allocated_limit();
+            for (size_t i = 0; i < det_limit; ++i) {
+              if (auto *detail = custom_logic_entity_sub::entity_details.find(i)) {
+                detail->received = false;
+                detail->available = false;
+              }
             }
           }
           if (ha_connected) {
@@ -187,7 +196,7 @@ script:
 
           int total = id(normal_device_count);
           if (total < 0) total = 0;
-          if (total > 20) total = 20;
+          if (total > static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT)) total = static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT);
           const int last_selectable = total == 0 ? (id(normal_ha_added) ? 1 : 2) : total;
 
           int selected = id(normal_device_selected_index);
@@ -459,7 +468,7 @@ script:
       - lambda: |-
           int total = id(normal_device_count);
           if (total < 0) total = 0;
-          if (total > 20) total = 20;
+          if (total > static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT)) total = static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT);
           const int last_selectable = total == 0 ? (id(normal_ha_added) ? 1 : 2) : total;
           int selected = id(normal_device_selected_index);
           if (selected < 0) selected = 0;
@@ -520,8 +529,8 @@ script:
           if (detail_index < 0) {
             detail_index = 0;
           }
-          if (detail_index > 19) {
-            detail_index = 19;
+          if (detail_index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) {
+            detail_index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
           }
 
           const std::string device_entity_id = id(ui_presenter)->get_normal_device_entity_id(detail_index);
@@ -605,8 +614,8 @@ script:
             lv_obj_clear_state(sw, LV_STATE_CHECKED);
           }
           const bool is_online = is_local_gpio_switch ||
-                                 ((detail_index >= 0 && detail_index < 20)
-                                      ? ((id(normal_device_online_mask) & (1 << detail_index)) != 0)
+                                 ((detail_index >= 0 && detail_index < static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT))
+                                      ? custom_logic::is_normal_ui_device_online(static_cast<size_t>(detail_index))
                                       : true);
           id(normal_device_detail_online) = is_online;
           const bool show_connection_overlay = !is_local_gpio_switch &&
@@ -627,7 +636,7 @@ script:
           lv_obj_add_flag(id(normal_device_detail_plug_off), LV_OBJ_FLAG_HIDDEN);
           lv_obj_add_flag(id(normal_device_detail_light_on), LV_OBJ_FLAG_HIDDEN);
           lv_obj_add_flag(id(normal_device_detail_light_off), LV_OBJ_FLAG_HIDDEN);
-          const int slot = std::clamp(id(normal_device_detail_index), 0, 19);
+          const int slot = std::clamp(id(normal_device_detail_index), 0, (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1));
           id(apply_normal_entity_icon).execute(id(normal_switch_entity_icon),
               id(ui_presenter)->get_normal_device_entity_id(slot),
               id(ui_presenter)->get_normal_device_type(slot), id(normal_device_detail_is_on));
@@ -656,7 +665,7 @@ script:
           lv_obj_add_flag(id(normal_device_homeassistant_online_widget), LV_OBJ_FLAG_HIDDEN);
           lv_obj_add_flag(id(normal_device_homeassistant_offline_widget), LV_OBJ_FLAG_HIDDEN);
 
-          int detail_index = std::clamp(id(normal_device_detail_index), 0, 19);
+          int detail_index = std::clamp(id(normal_device_detail_index), 0, (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1));
           const std::string entity_id = onx_timer::popup.visible && onx_timer::popup.companion
               ? onx_timer::popup.entity : id(ui_presenter)->get_normal_device_entity_id(detail_index);
           auto *media_state=custom_logic_entity_sub::entity_detail(entity_id);
@@ -817,7 +826,7 @@ script:
           id(refresh_normal_media_clock).execute();
 
 
-          const bool is_online = (id(normal_device_online_mask) & (1 << detail_index)) != 0;
+          const bool is_online = custom_logic::is_normal_ui_device_online(static_cast<size_t>(detail_index));
           id(normal_device_detail_online) = is_online;
           const bool show_connection_overlay =
               !id(normal_wifi_connected) || !id(normal_ha_api_connected) || !is_online;
@@ -856,8 +865,8 @@ script:
           if (detail_index < 0) {
             detail_index = 0;
           }
-          if (detail_index > 19) {
-            detail_index = 19;
+          if (detail_index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) {
+            detail_index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
           }
 
           const std::string device_entity_id = id(ui_presenter)->get_normal_device_entity_id(detail_index);
@@ -1012,8 +1021,8 @@ script:
           } else {
             lv_obj_clear_state(sw, LV_STATE_CHECKED);
           }
-          const bool is_online = (detail_index >= 0 && detail_index < 20)
-                                     ? ((id(normal_device_online_mask) & (1 << detail_index)) != 0)
+          const bool is_online = (detail_index >= 0 && detail_index < static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT))
+                                     ? custom_logic::is_normal_ui_device_online(static_cast<size_t>(detail_index))
                                      : true;
           id(normal_device_detail_online) = is_online;
           const bool show_connection_overlay = !id(normal_wifi_connected) ||
@@ -1075,7 +1084,7 @@ script:
           lv_obj_add_flag(id(normal_light_device_detail_plug_off), LV_OBJ_FLAG_HIDDEN);
           lv_obj_add_flag(id(normal_light_device_detail_light_on), LV_OBJ_FLAG_HIDDEN);
           lv_obj_add_flag(id(normal_light_device_detail_light_off), LV_OBJ_FLAG_HIDDEN);
-          const int slot = std::clamp(id(normal_device_detail_index), 0, 19);
+          const int slot = std::clamp(id(normal_device_detail_index), 0, (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1));
           id(apply_normal_entity_icon).execute(id(normal_light_entity_icon),
               id(ui_presenter)->get_normal_device_entity_id(slot),
               id(ui_presenter)->get_normal_device_type(slot), id(normal_device_detail_is_on));
@@ -1178,8 +1187,8 @@ script:
           if (detail_index < 0) {
             detail_index = 0;
           }
-          if (detail_index > 19) {
-            detail_index = 19;
+          if (detail_index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) {
+            detail_index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
           }
 
           const std::string device_entity_id = id(ui_presenter)->get_normal_device_entity_id(detail_index);
@@ -1265,8 +1274,8 @@ script:
 
           lv_label_set_text(id(normal_curtain_detail_state), state_text.c_str());
           onx_render::label(id(normal_curtain_detail_title), device_title.c_str());
-          const bool is_online = (detail_index >= 0 && detail_index < 20)
-                                     ? ((id(normal_device_online_mask) & (1 << detail_index)) != 0)
+          const bool is_online = (detail_index >= 0 && detail_index < static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT))
+                                     ? custom_logic::is_normal_ui_device_online(static_cast<size_t>(detail_index))
                                      : true;
           id(normal_device_detail_online) = is_online;
           const bool show_connection_overlay = !id(normal_wifi_connected) ||
@@ -1283,7 +1292,7 @@ script:
           lv_obj_add_flag(id(normal_curtain_detail_0_img), LV_OBJ_FLAG_HIDDEN);
           lv_obj_add_flag(id(normal_curtain_detail_100_img), LV_OBJ_FLAG_HIDDEN);
           lv_obj_add_flag(id(normal_curtain_detail_x_img), LV_OBJ_FLAG_HIDDEN);
-          const int slot = std::clamp(id(normal_device_detail_index), 0, 19);
+          const int slot = std::clamp(id(normal_device_detail_index), 0, (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1));
           id(apply_normal_entity_icon).execute(id(normal_curtain_entity_icon),
               id(ui_presenter)->get_normal_device_entity_id(slot),
               id(ui_presenter)->get_normal_device_type(slot), id(normal_device_detail_is_on));
@@ -1570,8 +1579,8 @@ script:
           if (detail_index < 0) {
             detail_index = 0;
           }
-          if (detail_index > 19) {
-            detail_index = 19;
+          if (detail_index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) {
+            detail_index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
           }
 
           std::string device_title = id(ui_presenter)->get_normal_device_title(detail_index);
@@ -1591,7 +1600,7 @@ script:
       - lambda: |-
           int detail_index = id(normal_device_detail_index);
           if (detail_index < 0) detail_index = 0;
-          if (detail_index > 19) detail_index = 19;
+          if (detail_index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) detail_index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
           const std::string entity_id = id(ui_presenter)->get_normal_device_entity_id(detail_index);
           if (!is_local_hmi_gpio_switch_entity_id(entity_id)) {
             return;
@@ -1767,7 +1776,7 @@ script:
       - if:
           condition:
             lambda: |-
-              const int index = std::clamp(detail_index, 0, 19);
+              const int index = std::clamp(detail_index, 0, (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1));
               const std::string entity_id = id(ui_presenter)->get_normal_device_entity_id(index);
               return id(normal_device_detail_active) &&
                      id(normal_device_detail_kind) == NORMAL_DEVICE_DETAIL_KIND_AUTOMATION &&
@@ -1777,7 +1786,7 @@ script:
                      id(normal_ha_api_connected) && entity_id.rfind("automation.", 0) == 0;
           then:
             - lambda: |-
-                const int index = std::clamp(detail_index, 0, 19);
+                const int index = std::clamp(detail_index, 0, (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1));
                 id(normal_automation_press_feedback_active) = true;
                 lv_img_set_src(id(normal_automation_detail_icon),
                                id(normal_device_automation_detail_press_img));
@@ -1791,12 +1800,12 @@ script:
                   entity_id: "{{ target_entity_id }}"
                 variables:
                   target_entity_id: !lambda |-
-                    const int index = std::clamp(detail_index, 0, 19);
+                    const int index = std::clamp(detail_index, 0, (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1));
                     return id(ui_presenter)->get_normal_device_entity_id(index);
             - script.execute: show_normal_action_sent
             - delay: 180ms
             - lambda: |-
-                const int index = std::clamp(detail_index, 0, 19);
+                const int index = std::clamp(detail_index, 0, (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1));
                 id(normal_automation_press_feedback_active) = false;
                 if (id(normal_device_detail_active) &&
                     id(normal_device_detail_kind) == NORMAL_DEVICE_DETAIL_KIND_AUTOMATION &&
@@ -1813,7 +1822,7 @@ script:
             lambda: |-
               int detail_index = id(normal_device_detail_index);
               if (detail_index < 0) detail_index = 0;
-              if (detail_index > 19) detail_index = 19;
+              if (detail_index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) detail_index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
               const std::string entity_id = id(ui_presenter)->get_normal_device_entity_id(detail_index);
               return !entity_id.empty() && entity_id.rfind("light.", 0) == 0;
           then:
@@ -1825,7 +1834,7 @@ script:
                   target_entity_id: !lambda |-
                     int detail_index = id(normal_device_detail_index);
                     if (detail_index < 0) detail_index = 0;
-                    if (detail_index > 19) detail_index = 19;
+                    if (detail_index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) detail_index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
                     return id(ui_presenter)->get_normal_device_entity_id(detail_index);
             - script.execute: show_normal_action_sent
           else:
@@ -1834,7 +1843,7 @@ script:
                   lambda: |-
                     int detail_index = id(normal_device_detail_index);
                     if (detail_index < 0) detail_index = 0;
-                    if (detail_index > 19) detail_index = 19;
+                    if (detail_index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) detail_index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
                     const std::string entity_id = id(ui_presenter)->get_normal_device_entity_id(detail_index);
                     return !entity_id.empty() && !is_local_hmi_gpio_switch_entity_id(entity_id);
                 then:
@@ -1843,7 +1852,7 @@ script:
                       service: !lambda |-
                         int detail_index = id(normal_device_detail_index);
                         if (detail_index < 0) detail_index = 0;
-                        if (detail_index > 19) detail_index = 19;
+                        if (detail_index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) detail_index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
                         return id(ui_presenter)->get_normal_device_entity_id(detail_index).rfind("siren.",0)==0 ? std::string("siren.toggle") : std::string("switch.toggle");
                       data_template:
                         entity_id: "{{ target_entity_id }}"
@@ -1851,7 +1860,7 @@ script:
                         target_entity_id: !lambda |-
                           int detail_index = id(normal_device_detail_index);
                           if (detail_index < 0) detail_index = 0;
-                          if (detail_index > 19) detail_index = 19;
+                          if (detail_index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) detail_index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
                           return id(ui_presenter)->get_normal_device_entity_id(detail_index);
 
                   - script.execute: show_normal_action_sent
@@ -2036,13 +2045,13 @@ script:
             lambda: |-
               int index = detail_index;
               if (index < 0) index = 0;
-              if (index > 19) index = 19;
+              if (index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
               return !id(ui_presenter)->get_normal_device_entity_id(index).empty();
           then:
             - lambda: |-
                 int index = detail_index;
                 if (index < 0) index = 0;
-                if (index > 19) index = 19;
+                if (index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
                 int target_position = position;
                 if (target_position < 0) target_position = 0;
                 if (target_position > 100) target_position = 100;
@@ -2060,7 +2069,7 @@ script:
               }
               int detail_index = id(normal_device_detail_index);
               if (detail_index < 0) detail_index = 0;
-              if (detail_index > 19) detail_index = 19;
+              if (detail_index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) detail_index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
               return !id(ui_presenter)->get_normal_device_entity_id(detail_index).empty();
           then:
             - homeassistant.service:
@@ -2072,7 +2081,7 @@ script:
                   target_entity_id: !lambda |-
                     int detail_index = id(normal_device_detail_index);
                     if (detail_index < 0) detail_index = 0;
-                    if (detail_index > 19) detail_index = 19;
+                    if (detail_index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) detail_index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
                     return id(ui_presenter)->get_normal_device_entity_id(detail_index);
                   target_position: !lambda |-
                     return std::clamp(id(normal_device_detail_curtain_target_position), 0, 100);
@@ -2093,8 +2102,8 @@ script:
           if (detail_index < 0) {
             detail_index = 0;
           }
-          if (detail_index > 19) {
-            detail_index = 19;
+          if (detail_index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) {
+            detail_index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
           }
           const int target_position = std::clamp(id(normal_device_detail_curtain_target_position), 0, 100);
           ESP_LOGI("normal_mode", "curtain motion complete: index=%d target_position=%d", detail_index, target_position);
@@ -2106,7 +2115,7 @@ script:
           int raw_selected_index = id(normal_device_selected_index);
           int total = id(normal_device_count);
           if (total < 0) total = 0;
-          if (total > 20) total = 20;
+          if (total > static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT)) total = static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT);
           const int settings_index = total == 0 ? (id(normal_ha_added) ? 1 : 2) : total;
           if (total == 0 && raw_selected_index == 0) {
             ESP_LOGI("normal_mode", "detail entry ignored: empty list page has no detail");
@@ -2154,8 +2163,8 @@ script:
             return;
           }
 
-          if (detail_index > 19) {
-            detail_index = 19;
+          if (detail_index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) {
+            detail_index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
           }
 
           id(normal_device_detail_index) = (detail_kind == NORMAL_DEVICE_DETAIL_KIND_SETTINGS) ? -1 : detail_index;
@@ -2213,8 +2222,8 @@ script:
           id(normal_device_detail_online) = (detail_kind == NORMAL_DEVICE_DETAIL_KIND_SETTINGS)
                                                  ? true
                                                  : (is_local_gpio_switch ||
-                                                    ((detail_index >= 0 && detail_index < 20)
-                                                        ? ((id(normal_device_online_mask) & (1 << detail_index)) != 0)
+                                                    ((detail_index >= 0 && detail_index < static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT))
+                                                        ? custom_logic::is_normal_ui_device_online(static_cast<size_t>(detail_index))
                                                         : true));
           if (detail_kind == NORMAL_DEVICE_DETAIL_KIND_CURTAIN) {
             const int feedback_position = std::clamp((int) id(app_storage)->get_normal_ui_device_position(detail_index), 0, 100);
@@ -2297,14 +2306,14 @@ script:
       is_on: bool
     then:
       - lambda: |-
-          int index = std::clamp(detail_index, 0, 19);
+          int index = std::clamp(detail_index, 0, (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1));
           custom_logic_entity_sub::begin_normal_light_feedback_window(
               index, custom_logic::NORMAL_LIGHT_FEEDBACK_BRIGHTNESS, is_on, brightness_pct);
       - delay: 178ms
       - lambda: |-
           int index = detail_index;
           if (index < 0) index = 0;
-          if (index > 19) index = 19;
+          if (index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
           int brightness = std::clamp(brightness_pct, 0, 100);
           ESP_LOGI("normal_mode", "dimming light direct control: index=%d brightness=%d state=%s",
                    index, brightness, is_on ? "ON" : "OFF");
@@ -2313,7 +2322,7 @@ script:
             lambda: |-
               int index = detail_index;
               if (index < 0) index = 0;
-              if (index > 19) index = 19;
+              if (index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
               return !id(ui_presenter)->get_normal_device_entity_id(index).empty();
           then:
             - if:
@@ -2329,7 +2338,7 @@ script:
                         target_entity_id: !lambda |-
                           int index = detail_index;
                           if (index < 0) index = 0;
-                          if (index > 19) index = 19;
+                          if (index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
                           return id(ui_presenter)->get_normal_device_entity_id(index);
                 else:
                   - homeassistant.service:
@@ -2341,14 +2350,14 @@ script:
                         target_entity_id: !lambda |-
                           int index = detail_index;
                           if (index < 0) index = 0;
-                          if (index > 19) index = 19;
+                          if (index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
                           return id(ui_presenter)->get_normal_device_entity_id(index);
                         target_brightness: !lambda |-
                           int brightness = std::clamp(brightness_pct, 0, 100);
                           return brightness;
       - delay: 935ms
       - lambda: |-
-          const int index = std::clamp(detail_index, 0, 19);
+          const int index = std::clamp(detail_index, 0, (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1));
           custom_logic_entity_sub::flush_normal_light_feedback_window(
               index, id(ui_presenter)->get_normal_device_entity_id(index));
       - script.execute: refresh_normal_light_detail_page
@@ -2360,14 +2369,14 @@ script:
       color_temperature: int
     then:
       - lambda: |-
-          int index = std::clamp(detail_index, 0, 19);
+          int index = std::clamp(detail_index, 0, (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1));
           custom_logic_entity_sub::begin_normal_light_feedback_window(
               index, custom_logic::NORMAL_LIGHT_FEEDBACK_COLOR_TEMPERATURE, true, color_temperature);
       - delay: 178ms
       - lambda: |-
           int index = detail_index;
           if (index < 0) index = 0;
-          if (index > 19) index = 19;
+          if (index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
           auto light_state = id(app_storage)->normal_device_slot(index).light();
           int cct_min_kelvin = (int) light_state.min_color_temperature_kelvin;
           int cct_max_kelvin = (int) light_state.max_color_temperature_kelvin;
@@ -2387,7 +2396,7 @@ script:
             lambda: |-
               int index = detail_index;
               if (index < 0) index = 0;
-              if (index > 19) index = 19;
+              if (index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
               return !id(ui_presenter)->get_normal_device_entity_id(index).empty();
           then:
             - homeassistant.service:
@@ -2399,12 +2408,12 @@ script:
                   target_entity_id: !lambda |-
                     int index = detail_index;
                     if (index < 0) index = 0;
-                    if (index > 19) index = 19;
+                    if (index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
                     return id(ui_presenter)->get_normal_device_entity_id(index);
                   target_color_temperature_kelvin: !lambda |-
                     int index = detail_index;
                     if (index < 0) index = 0;
-                    if (index > 19) index = 19;
+                    if (index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
                     auto light_state = id(app_storage)->normal_device_slot(index).light();
                     int cct_min_kelvin = (int) light_state.min_color_temperature_kelvin;
                     int cct_max_kelvin = (int) light_state.max_color_temperature_kelvin;
@@ -2420,7 +2429,7 @@ script:
                     return cct_kelvin;
       - delay: 935ms
       - lambda: |-
-          const int index = std::clamp(detail_index, 0, 19);
+          const int index = std::clamp(detail_index, 0, (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1));
           custom_logic_entity_sub::flush_normal_light_feedback_window(
               index, id(ui_presenter)->get_normal_device_entity_id(index));
       - script.execute: refresh_normal_light_detail_page
@@ -2432,14 +2441,14 @@ script:
       rgb_value_pct: int
     then:
       - lambda: |-
-          int index = std::clamp(detail_index, 0, 19);
+          int index = std::clamp(detail_index, 0, (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1));
           custom_logic_entity_sub::begin_normal_light_feedback_window(
               index, custom_logic::NORMAL_LIGHT_FEEDBACK_RGB, true, rgb_value_pct);
       - delay: 178ms
       - lambda: |-
           int index = detail_index;
           if (index < 0) index = 0;
-          if (index > 19) index = 19;
+          if (index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
           int rgb_tick = std::clamp(rgb_value_pct, 0, esphome::onx_storage::RGB_TICKS - 1);
           int hue = (rgb_tick * esphome::onx_storage::RGB_TICK_DEGREES) % 360;
           int saturation = 100;
@@ -2450,7 +2459,7 @@ script:
             lambda: |-
               int index = detail_index;
               if (index < 0) index = 0;
-              if (index > 19) index = 19;
+              if (index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
               return !id(ui_presenter)->get_normal_device_entity_id(index).empty();
           then:
             - homeassistant.service:
@@ -2468,11 +2477,11 @@ script:
                   target_entity_id: !lambda |-
                     int index = detail_index;
                     if (index < 0) index = 0;
-                    if (index > 19) index = 19;
+                    if (index > (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1)) index = (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1);
                     return id(ui_presenter)->get_normal_device_entity_id(index);
       - delay: 935ms
       - lambda: |-
-          const int index = std::clamp(detail_index, 0, 19);
+          const int index = std::clamp(detail_index, 0, (static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) - 1));
           custom_logic_entity_sub::flush_normal_light_feedback_window(
               index, id(ui_presenter)->get_normal_device_entity_id(index));
       - script.execute: refresh_normal_light_detail_page
@@ -2687,7 +2696,7 @@ script:
                 capture_response: true
                 on_success:
                   - lambda: |-
-                      if(slot<0 || slot>=20 || entity!=onx_gesture::configs[slot].entity ||
+                      if(slot<0 || slot>=static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) || entity!=onx_gesture::configs[slot].entity ||
                           onx_gesture::states[slot].token!=static_cast<uint32_t>(token))return;
                       const auto result=response["response"];
                       if(result["value"].isNull())return;
@@ -2697,7 +2706,7 @@ script:
                       onx_gesture::feedback(slot,text,result["unit"] | onx_gesture::states[slot].unit,millis(),true);
                 on_error:
                   - lambda: |-
-                      if(slot>=0 && slot<20 && entity==onx_gesture::configs[slot].entity &&
+                      if(slot>=0 && slot<static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) && entity==onx_gesture::configs[slot].entity &&
                           onx_gesture::configs[slot].popup && onx_gesture::states[slot].token==static_cast<uint32_t>(token)) {
                         onx_gesture::states[slot].notice="Action failed";
                         onx_gesture::states[slot].feedback_ms=millis();
@@ -3092,7 +3101,7 @@ script:
             return entity.rfind("media_player.",0)==0 && detail && detail->received && detail->available && detail->state=="playing";
           };
           int candidate=playing(id(normal_device_selected_index))?id(normal_device_selected_index):-1;
-          if(candidate<0)for(int i=0;i<id(normal_device_count) && i<20;++i)if(playing(i)) {candidate=i;break;}
+          if(candidate<0)for(int i=0;i<id(normal_device_count) && i<static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT);++i)if(playing(i)) {candidate=i;break;}
           if(popup.visible) {
             if(!allowed || candidate<0) {
               popup.visible=false;
@@ -3119,8 +3128,9 @@ script:
     then:
       - lambda: |-
           auto &popup = onx_timer::popup;
-          static uint32_t previous_alarms = 0;
-          if (!id(normal_ha_api_connected)) previous_alarms = 0;
+          static constexpr int MAX_SLOTS = static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT);
+          static std::vector<std::string> previous_alarms;
+          if (!id(normal_ha_api_connected)) previous_alarms.clear();
           if (popup.visible && !id(normal_ha_api_connected)) {
             onx_timer::popup.visible=false;
             onx_timer::popup.companion=false;
@@ -3130,11 +3140,14 @@ script:
           if (!id(ui_presenter)->is_normal_mode_active() || !id(normal_ha_api_connected) ||
               id(mode_manager)->is_provisioning_mode_enabled() || onx_power::waking) return;
           const bool screen_asleep = onx_power::sleeping || id(sleep_mode_state) || id(screen_off_state);
-          uint32_t alarms = 0;
+          std::vector<std::string> alarms;
           int new_alarm = -1;
           int candidate=-1; double soonest=INFINITY;
           const auto now = id(ha_time).now();
           bool popup_still_active=false;
+          auto has_alarm = [](const std::vector<std::string> &list, const std::string &entity) {
+            return std::find(list.begin(), list.end(), entity) != list.end();
+          };
           auto consider = [&](int idx, const std::string &entity, custom_logic_entity_sub::EntityDetailState *d) {
             if (!d || !d->received || !d->available || !custom_logic_entity_sub::is_timer_detail(entity)) return;
             time_t finish=0;
@@ -3145,22 +3158,21 @@ script:
             if (d->state!="active" && d->state!="paused" && d->state!="ringing" && !completed) return;
             const bool alarm = d->state == "ringing" || completed;
             if (alarm) {
-              const uint32_t slot = uint32_t{1} << idx;
-              alarms |= slot;
-              if (new_alarm < 0 && !(previous_alarms & slot)) new_alarm = idx;
+              if (!has_alarm(alarms, entity)) alarms.push_back(entity);
+              if (new_alarm < 0 && !has_alarm(previous_alarms, entity)) new_alarm = idx;
             }
             if (popup.entity == entity) popup_still_active = true;
             const double left=(d->state=="ringing" || completed) ? -1 : d->state=="paused" ? 1e12 :
                 has_finish && now.is_valid() ? double(finish)-now.timestamp : 1e11;
             if (left<soonest) {soonest=left;candidate=idx;}
           };
-          for (int i=0;i<id(normal_device_count) && i<20;++i) {
+          for (int i=0;i<id(normal_device_count) && i<MAX_SLOTS;++i) {
             const auto entity=id(ui_presenter)->get_normal_device_entity_id(i);
             consider(i, entity, custom_logic_entity_sub::entity_detail(entity));
           }
           for (size_t c=0; c<custom_logic_entity_sub::COMPANION_TIMER_SLOTS; ++c) {
             auto &ct = custom_logic_entity_sub::companion_timers[c];
-            if (!ct.entity_id.empty()) consider(20 + int(c), ct.entity_id, &ct);
+            if (!ct.entity_id.empty()) consider(MAX_SLOTS + int(c), ct.entity_id, &ct);
           }
           if (new_alarm >= 0 && onx_power::sleeping) {
             // Wait for the LCD and LVGL to resume before switching pages.
@@ -3171,11 +3183,9 @@ script:
           const int detail_index = id(normal_device_detail_index);
           bool current_alarm = false;
           if (popup.visible && popup.companion) {
-            for (size_t c=0; c<custom_logic_entity_sub::COMPANION_TIMER_SLOTS; ++c)
-              if (custom_logic_entity_sub::companion_timers[c].entity_id == popup.entity &&
-                  (alarms & (uint32_t{1} << (20 + int(c))))) current_alarm = true;
-          } else if (popup.visible && detail_index >= 0 && detail_index < 20) {
-            current_alarm = (alarms & (uint32_t{1} << detail_index)) != 0;
+            current_alarm = has_alarm(alarms, popup.entity);
+          } else if (popup.visible && detail_index >= 0 && detail_index < MAX_SLOTS) {
+            current_alarm = has_alarm(alarms, id(ui_presenter)->get_normal_device_entity_id(detail_index));
           }
           popup.alarm = current_alarm;
           if (new_alarm >= 0) {
@@ -3209,9 +3219,9 @@ script:
           }
           if (!popup.visible) popup.previous_index = id(normal_device_selected_index);
           if (id(ui_presenter)->is_standby_active()) id(exit_standby_mode).execute();
-          if (candidate >= 20) {
+          if (candidate >= MAX_SLOTS) {
             onx_timer::popup.companion = true;
-            onx_timer::popup.entity = custom_logic_entity_sub::companion_timers[candidate - 20].entity_id;
+            onx_timer::popup.entity = custom_logic_entity_sub::companion_timers[candidate - MAX_SLOTS].entity_id;
             onx_timer::popup.visible = true;
             id(normal_device_detail_active) = true;
             id(normal_device_detail_kind) = NORMAL_DEVICE_DETAIL_KIND_AUTOMATION;
@@ -3288,7 +3298,7 @@ script:
           if(!id(normal_ha_api_connected))return;
           bool responses=false;
           uint32_t token=0;
-          if(slot>=0 && slot<20) {
+          if(slot>=0 && slot<static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT)) {
             auto &state=onx_gesture::states[slot];
             state.requested_ms=millis();state.press_request=true;token=++state.token;
             state.feedback_ms=0;state.notice.clear();
@@ -3338,7 +3348,7 @@ script:
                 capture_response: true
                 on_success:
                   - lambda: |-
-                      if(slot<0 || slot>=20 || entity!=onx_gesture::configs[slot].entity ||
+                      if(slot<0 || slot>=static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) || entity!=onx_gesture::configs[slot].entity ||
                           !onx_gesture::configs[slot].press_responses ||
                           onx_gesture::states[slot].token!=static_cast<uint32_t>(token))return;
                       const auto result=response["response"];
@@ -3350,7 +3360,7 @@ script:
                       id(refresh_normal_gesture_feedback).execute();
                 on_error:
                   - lambda: |-
-                      if(slot<0 || slot>=20 || entity!=onx_gesture::configs[slot].entity ||
+                      if(slot<0 || slot>=static_cast<int>(custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT) || entity!=onx_gesture::configs[slot].entity ||
                           !onx_gesture::configs[slot].press_responses ||
                           onx_gesture::states[slot].token!=static_cast<uint32_t>(token))return;
                       onx_gesture::states[slot].notice="Action failed";

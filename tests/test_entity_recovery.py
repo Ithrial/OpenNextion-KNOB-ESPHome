@@ -45,7 +45,9 @@ struct APIServer {
 };
 }}
 namespace custom_logic {
+constexpr size_t CONFIGURABLE_DEVICE_SLOT_COUNT=20;
 std::array<std::string,20> ids;
+size_t active_slot_limit(){return ids.size();}
 std::string cached_standby_weather_entity_id;
 std::string cached_device_entity_id(size_t i){return ids[i];}
 }

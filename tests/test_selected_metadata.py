@@ -18,6 +18,7 @@ struct StoredHaEntity {char entity_id[129]{},friendly_name[65]{},area_name[65]{}
 struct StoredHaEntities {unsigned magic{};unsigned count{};StoredHaEntity entities[MAX_HA_ENTITY_COUNT]{};};
 StoredHaEntities cache;
 std::array<std::string,20> ids;
+size_t active_slot_limit(){return ids.size();}
 std::string cached_standby_weather_entity_id;
 void load_ha_entities_if_needed(){}
 void load_device_config_if_needed(size_t){}

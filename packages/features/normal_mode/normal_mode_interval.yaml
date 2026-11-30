@@ -39,8 +39,11 @@ interval:
           // RAM caching remains bounded and does not write icons into NVS.
           if (id(ui_presenter)->is_normal_mode_active() && !id(sleep_mode_state) && !id(screen_off_state) &&
               id(ui_presenter)->user_idle_ms() > 2000 && !onx_media::downloading) {
-            for (const auto &meta : onx_icon_state::metadata)
-              id(entity_icon_downloader)->prefetch(meta.chosen());
+            const size_t limit = onx_icon_state::metadata.allocated_limit();
+            for (size_t i = 0; i < limit; ++i) {
+              const auto *meta = onx_icon_state::metadata.find(i);
+              if (meta != nullptr) id(entity_icon_downloader)->prefetch(meta->chosen());
+            }
           }
       - lambda: |-
           const auto now=id(ha_time).now();

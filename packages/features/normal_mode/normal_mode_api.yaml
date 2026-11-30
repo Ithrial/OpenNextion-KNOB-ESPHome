@@ -84,8 +84,11 @@ api:
         unit: string
       then:
         - lambda: |-
-            for(int slot=0;slot<20;++slot)
-              if(entity_id==std::string(onx_gesture::configs[slot].entity) &&
-                  custom_logic::cached_device_entity_id(slot)==onx_gesture::configs[slot].entity)
+            const size_t limit=custom_logic::active_slot_limit();
+            for(size_t slot=0;slot<limit;++slot) {
+              const auto *cfg=onx_gesture::configs.find(slot);
+              if(cfg!=nullptr && entity_id==std::string(cfg->entity) &&
+                  custom_logic::cached_device_entity_id(slot)==cfg->entity)
                 onx_gesture::feedback(slot,value,unit,millis(),true);
+            }
             id(refresh_normal_gesture_feedback).execute();

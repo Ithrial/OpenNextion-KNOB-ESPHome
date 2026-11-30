@@ -33,7 +33,11 @@ inline std::string compact(const std::string &value) {
   return out == "-0" ? "0" : out;
 }
 inline std::string sensor_class(const std::string &entity) {
-  for (const auto &m : onx_icon_state::metadata) if (m.entity == entity) return m.device_class;
+  const size_t limit = onx_icon_state::metadata.allocated_limit();
+  for (size_t i = 0; i < limit; ++i) {
+    const auto *m = onx_icon_state::metadata.find(i);
+    if (m != nullptr && m->entity == entity) return m->device_class;
+  }
   return "";
 }
 inline std::string label(std::string key) {

@@ -64,7 +64,8 @@ onx_config_web:
             item["size"] = line->size; item["width"] = line->width; item["color"] = line->color;
           }
         };
-        for (size_t i = 0; i < 20; ++i) {
+        const size_t limit = custom_logic::active_slot_limit();
+        for (size_t i = 0; i < limit; ++i) {
           const auto entity = custom_logic::cached_device_entity_id(i);
           if (entity.empty() || entity != query.entity) continue;
           const auto title = custom_logic::ha_entity_title_from_registry_cache(entity);
@@ -144,16 +145,17 @@ onx_config_web:
     if (query.op == "icon_status") {
       return onx_entity_config::build_json([&](JsonObject root) {
         JsonArray slots = root["slots"].to<JsonArray>();
-        for (size_t i = 0; i < 20; ++i) {
+        const size_t limit = custom_logic::active_slot_limit();
+        for (size_t i = 0; i < limit; ++i) {
           const auto entity = custom_logic::cached_device_entity_id(i);
           if (entity.empty()) continue;
-          const auto &meta = onx_icon_state::metadata[i];
+          const auto *meta = onx_icon_state::metadata.find(i);
           const auto icon = onx_icon_state::selected_icon(entity);
           auto slot = slots.add<JsonObject>();
           slot["slot"] = i + 1;
-          slot["configured"] = meta.entity == entity ? meta.configured : "";
-          slot["runtime"] = meta.entity == entity ? meta.runtime : "";
-          slot["device_class"] = meta.entity == entity ? meta.device_class : "";
+          slot["configured"] = (meta != nullptr && meta->entity == entity) ? meta->configured : "";
+          slot["runtime"] = (meta != nullptr && meta->entity == entity) ? meta->runtime : "";
+          slot["device_class"] = (meta != nullptr && meta->entity == entity) ? meta->device_class : "";
           slot["selected"] = icon;
           slot["status"] = id(entity_icon_downloader)->status(icon);
           slot["error"] = id(entity_icon_downloader)->error(icon);
@@ -161,7 +163,7 @@ onx_config_web:
       });
     }
     if (query.op == "icon") {
-      if (query.slot < 0 || query.slot >= 20 || query.entity != custom_logic::cached_device_entity_id(query.slot) ||
+      if (query.slot < 0 || static_cast<size_t>(query.slot) >= custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT || query.entity != custom_logic::cached_device_entity_id(query.slot) ||
           (!query.icon.empty() && !onx_icon_state::valid_icon(query.icon)) ||
           (query.icon_override != "0" && query.icon_override != "1"))
         return onx_entity_config::error("Entity changed; reload configuration before syncing icons");
@@ -186,7 +188,8 @@ onx_config_web:
       retried = true; last_retry = millis();
       custom_logic_entity_sub::cancel_controls();
       id(entity_icon_downloader)->retry();
-      for (size_t slot = 0; slot < 20; ++slot)
+      const size_t limit = custom_logic::active_slot_limit();
+      for (size_t slot = 0; slot < limit; ++slot)
         custom_logic_entity_sub::queue_entity_refresh(custom_logic::cached_device_entity_id(slot), false);
       custom_logic_entity_sub::queue_entity_refresh(custom_logic::cached_standby_weather_entity_id, false);
       custom_logic::disconnect_all_clients_for_refresh(id(api_server));
@@ -326,7 +329,7 @@ onx_config_web:
       onx_presets::finish(query.name);
       return std::string("{\"ok\":true}");
     }
-    if (query.op != "save" || query.slot < 0 || query.slot >= 20)
+    if (query.op != "save" || query.slot < 0 || static_cast<size_t>(query.slot) >= custom_logic::CONFIGURABLE_DEVICE_SLOT_COUNT)
       return onx_entity_config::error("Unknown configuration request");
     if ((!query.entity.empty() && ((!onx_config::valid_entity(query.entity) && !custom_logic::is_local_hmi_gpio_switch_preset_option(query.entity)) ||
           !custom_logic::is_supported_normal_device_entity_id(query.entity.c_str()))) ||
