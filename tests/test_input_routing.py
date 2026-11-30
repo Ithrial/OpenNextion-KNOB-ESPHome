@@ -25,6 +25,7 @@ class InputRouting(unittest.TestCase):
         kinds = header[start:header.index('};', start) + 2]
         code = r'''
 #include "onx_media_state.h"
+#include "onx_timer_state.h"
 #include <cassert>
 #include <string>
 #define id(name) name

@@ -657,7 +657,8 @@ script:
           lv_obj_add_flag(id(normal_device_homeassistant_offline_widget), LV_OBJ_FLAG_HIDDEN);
 
           int detail_index = std::clamp(id(normal_device_detail_index), 0, 19);
-          const std::string entity_id = id(ui_presenter)->get_normal_device_entity_id(detail_index);
+          const std::string entity_id = onx_timer::popup.visible && onx_timer::popup.companion
+              ? onx_timer::popup.entity : id(ui_presenter)->get_normal_device_entity_id(detail_index);
           auto *media_state=custom_logic_entity_sub::entity_detail(entity_id);
           if(entity_id.rfind("media_player.",0)==0 && media_state &&
               media_state->media_player_off_transition_pending && media_state->received &&
@@ -1088,7 +1089,8 @@ script:
           const uint32_t held_ms = millis() - id(key_press_started_ms);
           const int kind = id(normal_device_detail_kind);
           // With quick actions, a medium hold opens the list, so exit needs longer.
-          const auto exit_entity = id(ui_presenter)->get_normal_device_entity_id(id(normal_device_detail_index));
+          const auto exit_entity = onx_timer::popup.visible && onx_timer::popup.companion
+              ? onx_timer::popup.entity : id(ui_presenter)->get_normal_device_entity_id(id(normal_device_detail_index));
           // An offline entity cannot open its list, so it closes at the normal time.
           // A voice timer's medium hold cancels its next timer, so it waits too.
           const auto *exit_detail = custom_logic_entity_sub::entity_detail(exit_entity);
@@ -1652,7 +1654,8 @@ script:
       cancel: bool
     then:
       - lambda: |-
-          const auto entity = id(ui_presenter)->get_normal_device_entity_id(detail_index);
+          const auto entity = onx_timer::popup.visible && onx_timer::popup.companion
+              ? onx_timer::popup.entity : id(ui_presenter)->get_normal_device_entity_id(detail_index);
           const auto *d = custom_logic_entity_sub::entity_detail(entity);
           if (!custom_logic_entity_sub::is_voice_timer(d) || !id(normal_ha_api_connected)) return;
           if (d->state == "ringing") {
@@ -1726,7 +1729,9 @@ script:
             - if:
                 condition:
                   lambda: |-
-                    const auto *d = custom_logic_entity_sub::entity_detail(id(ui_presenter)->get_normal_device_entity_id(detail_index));
+                    const auto entity = onx_timer::popup.visible && onx_timer::popup.companion
+                        ? onx_timer::popup.entity : id(ui_presenter)->get_normal_device_entity_id(detail_index);
+                    const auto *d = custom_logic_entity_sub::entity_detail(entity);
                     return custom_logic_entity_sub::is_voice_timer(d);
                 then:
                   - script.execute:
@@ -1736,7 +1741,8 @@ script:
             - if:
                 condition:
                   lambda: |-
-                    const auto entity = id(ui_presenter)->get_normal_device_entity_id(detail_index);
+                    const auto entity = onx_timer::popup.visible && onx_timer::popup.companion
+                        ? onx_timer::popup.entity : id(ui_presenter)->get_normal_device_entity_id(detail_index);
                     const auto *d = custom_logic_entity_sub::entity_detail(entity);
                     if (custom_logic_entity_sub::is_voice_timer(d)) return false;
                     return entity.rfind("sensor.", 0) == 0 || entity.rfind("binary_sensor.", 0) == 0;
@@ -2502,7 +2508,7 @@ script:
             id(normal_device_selected_index)=onx_media::idle_popup.previous_index;
             onx_media::idle_popup.visible=false;
           }
-          if (onx_timer::popup.visible) {onx_timer::popup.visible=false;onx_timer::popup.dismissed=true;}
+          if (onx_timer::popup.visible) {onx_timer::popup.visible=false;onx_timer::popup.companion=false;onx_timer::popup.dismissed=true;}
           if (!id(normal_device_detail_active)) {
             return;
           }
@@ -3117,6 +3123,7 @@ script:
           if (!id(normal_ha_api_connected)) previous_alarms = 0;
           if (popup.visible && !id(normal_ha_api_connected)) {
             onx_timer::popup.visible=false;
+            onx_timer::popup.companion=false;
             id(normal_device_selected_index)=onx_timer::popup.previous_index;
             id(exit_normal_switch_detail).execute();
           }
@@ -3128,26 +3135,32 @@ script:
           int candidate=-1; double soonest=INFINITY;
           const auto now = id(ha_time).now();
           bool popup_still_active=false;
-          for (int i=0;i<id(normal_device_count) && i<20;++i) {
-            const auto entity=id(ui_presenter)->get_normal_device_entity_id(i);
-            auto *d=custom_logic_entity_sub::entity_detail(entity);
-            if (!d || !d->received || !d->available || !custom_logic_entity_sub::is_timer_detail(entity)) continue;
+          auto consider = [&](int idx, const std::string &entity, custom_logic_entity_sub::EntityDetailState *d) {
+            if (!d || !d->received || !d->available || !custom_logic_entity_sub::is_timer_detail(entity)) return;
             time_t finish=0;
             const bool has_finish=custom_logic_entity_sub::parse_ha_datetime_epoch(d->timer_finishes_at, &finish) ||
                 (d->state=="idle" && custom_logic_entity_sub::parse_ha_datetime_epoch(d->timer_last_finish, &finish));
             if (d->state=="idle" && has_finish && now.is_valid() && now.timestamp<finish) d->timer_last_finish.clear();
             const bool completed=d->state=="idle" && has_finish && now.is_valid() && now.timestamp>=finish && now.timestamp-finish<10;
-            if (d->state!="active" && d->state!="paused" && d->state!="ringing" && !completed) continue;
+            if (d->state!="active" && d->state!="paused" && d->state!="ringing" && !completed) return;
             const bool alarm = d->state == "ringing" || completed;
             if (alarm) {
-              const uint32_t slot = uint32_t{1} << i;
+              const uint32_t slot = uint32_t{1} << idx;
               alarms |= slot;
-              if (new_alarm < 0 && !(previous_alarms & slot)) new_alarm = i;
+              if (new_alarm < 0 && !(previous_alarms & slot)) new_alarm = idx;
             }
             if (popup.entity == entity) popup_still_active = true;
             const double left=(d->state=="ringing" || completed) ? -1 : d->state=="paused" ? 1e12 :
                 has_finish && now.is_valid() ? double(finish)-now.timestamp : 1e11;
-            if (left<soonest) {soonest=left;candidate=i;}
+            if (left<soonest) {soonest=left;candidate=idx;}
+          };
+          for (int i=0;i<id(normal_device_count) && i<20;++i) {
+            const auto entity=id(ui_presenter)->get_normal_device_entity_id(i);
+            consider(i, entity, custom_logic_entity_sub::entity_detail(entity));
+          }
+          for (size_t c=0; c<custom_logic_entity_sub::COMPANION_TIMER_SLOTS; ++c) {
+            auto &ct = custom_logic_entity_sub::companion_timers[c];
+            if (!ct.entity_id.empty()) consider(20 + int(c), ct.entity_id, &ct);
           }
           if (new_alarm >= 0 && onx_power::sleeping) {
             // Wait for the LCD and LVGL to resume before switching pages.
@@ -3156,8 +3169,15 @@ script:
           }
           previous_alarms = alarms;
           const int detail_index = id(normal_device_detail_index);
-          popup.alarm = popup.visible && detail_index >= 0 && detail_index < 20 &&
-                        (alarms & (uint32_t{1} << detail_index));
+          bool current_alarm = false;
+          if (popup.visible && popup.companion) {
+            for (size_t c=0; c<custom_logic_entity_sub::COMPANION_TIMER_SLOTS; ++c)
+              if (custom_logic_entity_sub::companion_timers[c].entity_id == popup.entity &&
+                  (alarms & (uint32_t{1} << (20 + int(c))))) current_alarm = true;
+          } else if (popup.visible && detail_index >= 0 && detail_index < 20) {
+            current_alarm = (alarms & (uint32_t{1} << detail_index)) != 0;
+          }
+          popup.alarm = current_alarm;
           if (new_alarm >= 0) {
             candidate = new_alarm;
             popup.dismissed = false;
@@ -3171,6 +3191,7 @@ script:
           if (popup.visible && new_alarm < 0) {
             if (!popup_still_active) {
               onx_timer::popup.visible=false;
+              onx_timer::popup.companion=false;
               id(normal_device_selected_index)=onx_timer::popup.previous_index;
               id(exit_normal_switch_detail).execute();
             }
@@ -3187,11 +3208,23 @@ script:
             onx_media::idle_popup.visible=false;
           }
           if (!popup.visible) popup.previous_index = id(normal_device_selected_index);
-          onx_timer::popup.entity=id(ui_presenter)->get_normal_device_entity_id(candidate);
-          onx_timer::popup.visible=true;
           if (id(ui_presenter)->is_standby_active()) id(exit_standby_mode).execute();
-          id(normal_device_selected_index)=candidate;
-          id(enter_normal_switch_detail).execute();
+          if (candidate >= 20) {
+            onx_timer::popup.companion = true;
+            onx_timer::popup.entity = custom_logic_entity_sub::companion_timers[candidate - 20].entity_id;
+            onx_timer::popup.visible = true;
+            id(normal_device_detail_active) = true;
+            id(normal_device_detail_kind) = NORMAL_DEVICE_DETAIL_KIND_AUTOMATION;
+            id(normal_device_detail_online) = true;
+            lv_scr_load(id(normal_automation_page)->obj);
+            id(refresh_normal_automation_detail_page).execute();
+          } else {
+            onx_timer::popup.companion = false;
+            onx_timer::popup.entity=id(ui_presenter)->get_normal_device_entity_id(candidate);
+            onx_timer::popup.visible=true;
+            id(normal_device_selected_index)=candidate;
+            id(enter_normal_switch_detail).execute();
+          }
 
   - id: refresh_normal_timer_detail
     mode: restart
@@ -3200,7 +3233,8 @@ script:
           if (id(screen_off_state) || !id(normal_device_detail_active) ||
               id(normal_device_detail_kind) != NORMAL_DEVICE_DETAIL_KIND_AUTOMATION ||
               !id(ui_presenter)->is_normal_mode_active() || id(ui_presenter)->is_standby_active()) return;
-          const auto entity = id(ui_presenter)->get_normal_device_entity_id(id(normal_device_detail_index));
+          const auto entity = onx_timer::popup.visible && onx_timer::popup.companion
+              ? onx_timer::popup.entity : id(ui_presenter)->get_normal_device_entity_id(id(normal_device_detail_index));
           auto *detail = custom_logic_entity_sub::entity_detail(entity);
           if (!custom_logic_entity_sub::is_timer_detail(entity) || detail == nullptr) return;
           const auto now = id(ha_time).now();
