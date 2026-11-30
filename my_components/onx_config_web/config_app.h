@@ -227,13 +227,50 @@ function slotIcon(slot){
 function isTimerSlot(s){return !!s&&!!s.entity&&s.timerHidden==='1'}
 let timerFeeds={known:false,sources:[],max:4,error:''},feedBusy=false;
 const entityName=e=>ha.items.find(i=>i.entity===e)?.name||e;
-// A feed: a Zero profile (timers + count attributes), a voice satellite's
-// *_timer_feed, or any sensor whose state is JSON {"timers":[…]}.
-function isFeed(item){
- if(!item||!/^sensor\./.test(item.entity))return false;
- if(/_timer_feed$/.test(item.entity))return true;
- const a=item.attributes||{};if(Array.isArray(a.timers)&&typeof a.count==='number')return true;
- try{const v=JSON.parse(item.state);return !!v&&typeof v==='object'&&Array.isArray(v.timers)}catch{return false}
+// The feed sensor behind a catalogue item, else '': a Zero profile (timers +
+// count attributes), a voice satellite's *_timer_feed, any JSON {"timers":[…]}
+// state, or the integration's countdown of one of them (its feed_source).
+function feedSource(item){
+ if(!item||!/^sensor\./.test(item.entity))return '';
+ const a=item.attributes||{};
+ if(typeof a.feed_source==='string'&&/^sensor\.[a-z0-9_]+$/.test(a.feed_source))return a.feed_source;
+ if(/_countdown$/.test(item.entity)&&Array.isArray(a.timers))return '';  // An older integration's countdown: source unknown.
+ if(/_timer_feed$/.test(item.entity))return item.entity;
+ if(Array.isArray(a.timers)&&typeof a.count==='number')return item.entity;
+ try{const v=JSON.parse(item.state);if(v&&typeof v==='object'&&Array.isArray(v.timers))return item.entity}catch{}
+ return '';
+}
+// Drops slot i; the list keeps its length with an empty slot at the end (the
+// saved empty one, so it is not marked unsaved).
+function dropSlot(i){slots.splice(i,1);const last=saved[slots.length];slots.push(last&&!last.entity?copy(last):empty())}
+// Removes a slot and moves the later ones up, so no gap is left on the knob.
+function removeSlotAt(i){
+ if(busy||i<0||i>=MAX_SLOTS)return;
+ dropSlot(i);visibleSlots=Math.max(1,visibleSlots-1);
+ if(active>i||active>=visibleSlots)active=Math.max(0,active-1);
+ if(isTimerSlot(slots[active]))active=Math.max(0,slots.findIndex(s=>!isTimerSlot(s)));
+ slotTab='display';playlistTarget=-1;changed();search();refreshPreview();
+}
+// Timers registered before the sync existed: once Home Assistant's entity list
+// is loaded and nothing is unsaved, feeds move to the integration and their
+// slots are removed from the knob.
+const moved=new Set();
+async function migrateTimers(){
+ if(!timerFeeds.known||feedBusy||busy||!initialized||editTarget||!ha.ready||hasChanges())return;
+ const moves=[];
+ for(const [i,s] of slots.entries()){
+  if(!isTimerSlot(s)||moved.has(s.entity))continue;
+  const src=feedSource(ha.items.find(item=>item.entity===s.entity));if(src)moves.push({entity:s.entity,src});
+ }
+ if(!moves.length)return;
+ for(const m of moves)moved.add(m.entity);
+ for(const src of new Set(moves.map(m=>m.src)))if(!timerFeeds.sources.includes(src))await changeFeed('add',src,true);
+ const done=moves.filter(m=>timerFeeds.sources.includes(m.src));
+ if(!done.length||hasChanges())return;
+ for(const m of done){const i=slots.findIndex(s=>s.entity===m.entity&&isTimerSlot(s));if(i>=0){dropSlot(i);visibleSlots=Math.max(1,visibleSlots-1);if(active>i)active--}}
+ changed();
+ await saveSlots(slots.map((_,i)=>i).filter(i=>dirtySlot(i)));
+ message('Moved '+done.length+' registered timer'+(done.length===1?'':'s')+' to the Room Companion timer feeds.');
 }
 function removeIcon(label){const b=element('button','');b.type='button';b.className='icon-button';b.title=label;b.setAttribute('aria-label',label);const svg=svgNode('svg',{viewBox:'0 0 24 24','aria-hidden':'true'});svg.append(svgNode('path',{d:'m6 6 12 12M18 6 6 18'}));b.append(svg);return b}
 function renderTimers(){
@@ -249,28 +286,29 @@ function renderTimers(){
  $('timer-list').replaceChildren(...rows,...feeds);
  $('add-timer').disabled=busy||!initialized||feedBusy;
 }
-function removeTimer(i){if(busy||!isTimerSlot(slots[i]))return;const name=slots[i].name||slots[i].entity;slots[i]=empty();if(active===i)active=Math.max(0,slots.findIndex(s=>s.entity&&!isTimerSlot(s)));changed();search();refreshPreview();message(name+' removed from Timers. Save to apply.')}
+function removeTimer(i){if(busy||!isTimerSlot(slots[i]))return;const name=slots[i].name||slots[i].entity;removeSlotAt(i);message(name+' removed from Timers. Save all to apply.')}
 function addTimer(item){
  if(!item||!/^(timer|sensor)\./.test(item.entity))return;
- if(isFeed(item)){if(timerFeeds.sources.includes(item.entity))message(entityName(item.entity)+' is already a timer feed.');else changeFeed('add',item.entity);return}
+ const src=feedSource(item);if(src){if(timerFeeds.sources.includes(src))message(entityName(src)+' is already a timer feed.');else changeFeed('add',src);return}
  let i=slots.findIndex(s=>s.entity===item.entity);
  if(i>=0&&isTimerSlot(slots[i])){active=i;render();message((slots[i].name||item.entity)+' is already in Timers.');return}
  if(i>=0){slots[i].timerHidden='1';message((slots[i].name||item.entity)+' moved from the carousel to Timers. Save to apply.')}
- else{i=slots.findIndex(s=>!s.entity);if(i<0){message('Every slot is in use. Clear one first.',true);return}
+ else{const last=slots.reduce((n,x,k)=>x.entity?k+1:n,0);i=slots.findIndex((x,k)=>!x.entity&&k>=last);if(i<0)i=slots.findIndex(x=>!x.entity);if(i<0){message('Every slot is in use. Remove one first.',true);return}
   slots[i]={...empty(),entity:item.entity,name:item.name||item.entity,area:item.area||'',icon:item.icon||'',iconOverride:item.iconOverride||'0',timerHidden:'1'};}
  active=i;slotTab='display';changed();refreshPreview();
 }
 async function loadFeeds(){
  try{const r=await rpc({op:'timer_feeds'});timerFeeds={known:!!r.known,sources:Array.isArray(r.sources)?r.sources.filter(x=>typeof x==='string'):[],max:Number(r.max)||4,error:r.error||''}}catch{}
  renderTimers();
+ if(!feedBusy)void migrateTimers();
 }
-async function changeFeed(action,entity){
+async function changeFeed(action,entity,quiet=false){
  const want=action==='add';feedBusy=true;renderTimers();
  try{
   await rpc({op:'timer_feeds_set',action,entity});
   message((want?'Adding ':'Removing ')+entityName(entity)+(want?' to':' from')+' the Room Companion timer feeds…');
   for(const wait of [1000,2000,3000,4000]){await new Promise(r=>setTimeout(r,wait));await loadFeeds();if(timerFeeds.error||timerFeeds.sources.includes(entity)===want)break}
-  message(timerFeeds.error||(timerFeeds.sources.includes(entity)===want?entityName(entity)+(want?' is now a timer feed in Home Assistant.':' is no longer a timer feed.'):'Home Assistant has not confirmed the change yet.'),!!timerFeeds.error);
+  if(!quiet||timerFeeds.error)message(timerFeeds.error||(timerFeeds.sources.includes(entity)===want?entityName(entity)+(want?' is now a timer feed in Home Assistant.':' is no longer a timer feed.'):'Home Assistant has not confirmed the change yet.'),!!timerFeeds.error);
  }catch(error){message(error.message,true)}
  finally{feedBusy=false;renderTimers()}
 }
@@ -294,7 +332,7 @@ function render(){
  $('gesture-pressResponses').disabled=busy||restricted||!/^(script|automation)\./.test(s.action);
  $('action-limit').hidden=!restricted;$('choose-action').disabled=busy||restricted||!s.entity;$('none').disabled=busy||restricted||!s.entity;$('default').disabled=busy||!s.entity;
  $('save').disabled=busy||!initialized||!dirtySlot(active);$('save-all').disabled=busy||!initialized||!count;$('discard').disabled=busy||!count;
- $('move-up').disabled=busy||active===0||isTimerSlot(s);$('move-down').disabled=busy||active===MAX_SLOTS-1||isTimerSlot(s);$('duplicate').disabled=busy||!s.entity||!slots.some(s=>!s.entity);
+ $('move-up').disabled=busy||active===0||isTimerSlot(s);$('move-down').disabled=busy||active===MAX_SLOTS-1||isTimerSlot(s);$('duplicate').disabled=busy||!s.entity||!slots.some(s=>!s.entity);$('remove-slot').disabled=busy||!initialized||(!s.entity&&active>=slots.reduce((last,x,i)=>x.entity?i+1:last,0));
  for(const id of ['add-timer','choose-secondary','secondary-entity','secondary-text','sensor-presentation','choose-entity','clear','display-name','import','export','ha-connect','ha-disconnect','discard-settings'])$(id).disabled=busy||!initialized;
  $('save-settings').disabled=busy||!initialized||!dirtySettings();
  $('display-binding').classList.toggle('active',slotTab==='display');$('action-binding').classList.toggle('active',slotTab==='action');$('action-hint').hidden=!isActionPicker();$('search-title').textContent=isActionPicker()?'Automations & scripts':mode==='timer'?'Timers and timer sensors':mode==='secondary'?'Secondary entities':'Available entities';$('picker-title').textContent=mode==='timer'?'Choose a timer':mode==='gesture'?'Choose a gesture action':mode==='gestureFeedback'?'Choose a feedback entity':mode==='playlist'?'Choose a quick action':mode==='action'?'Choose a press action':mode==='secondary'?'Choose a secondary entity':'Choose a display entity';$('picker-context').textContent=mode==='timer'?'Timers section':mode==='playlist'?(slots[active].playlists[playlistTarget]?.name||'Playlist '+(playlistTarget+1)):slots[active].name||'Slot '+(active+1);
@@ -398,6 +436,7 @@ $('choose-secondary').onclick=()=>selectMode('secondary');
 $('choose-entity').onclick=()=>selectMode('entity');$('choose-action').onclick=()=>selectMode('action');$('open-playlists').onclick=()=>{if(!slots[active].entity)return;slots[active].action='open_playlists';slots[active].actionName='';changed()};$('default').onclick=()=>{slots[active].action='';slots[active].actionName='';changed()};$('none').onclick=()=>{slots[active].action='none';slots[active].actionName='';changed()};$('clear').onclick=()=>{slots[active]=empty();changed();search()};
 $('display-name').oninput=()=>{slots[active].name=$('display-name').value;persistDraft();$('save').disabled=busy||!dirtySlot(active);$('save-all').disabled=busy||!slots.some((_,i)=>dirtySlot(i));$('discard').disabled=!slots.some((_,i)=>dirtySlot(i));$('unsaved-count').textContent='Unsaved changes';preview();message('Display name not saved.')};$('display-name').onchange=()=>render();
 $('add-timer').onclick=()=>selectMode('timer');
+$('remove-slot').onclick=()=>{const s=slots[active],name=s.name||s.entity||'Empty slot';removeSlotAt(active);message((isTimerSlot(s)?name+' removed from Timers.':'Slot removed; the later slots moved up.')+' Save all to apply.')};
 for(const field of ['secondary-entity','secondary-text','sensor-presentation'])$(field).oninput=()=>{slots[active].secondary=$('secondary-entity').value.trim();slots[active].secondaryText=$('secondary-text').value;slots[active].sensorGraph=slots[active].entity.startsWith('switch.')?(slots[active].secondary?'1':'0'):$('sensor-presentation').value;changed()};
 function move(delta){if(busy)return;const target=active+delta;[slots[active],slots[target]]=[slots[target],slots[active]];active=target;changed();search()}
 $('add-slot').onclick=()=>{if(busy||visibleSlots>=MAX_SLOTS)return;active=visibleSlots++;slotTab='display';render();search();refreshPreview()};
@@ -425,7 +464,7 @@ async function syncIconMetadata(){
 async function refreshCatalogue(){
  if(busy)return;$('refresh').disabled=true;message('Loading entities from Home Assistant…');
  try{
-  await ha.load();lastLoaded=new Date();
+  await ha.load();lastLoaded=new Date();setTimeout(()=>{if(!feedBusy)void migrateTimers()},0);
   const icons=await syncIconMetadata();persistDraft();weatherOptions();roomOptions();render();search();
   message('Entity list refreshed.'+(icons?' '+icons+' device icon'+(icons===1?'':'s')+' synced.':'')+' Unsaved slot edits are preserved.');
  }catch(error){message(error.message+' Check the address and sign in again if needed.',true)}

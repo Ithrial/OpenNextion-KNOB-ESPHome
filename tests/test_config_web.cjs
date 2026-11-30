@@ -16,7 +16,8 @@ const { chromium } = require('playwright');
    {entity:'script.comfort',name:'Comfort scene',area:'Living room'},
    {entity:'automation.welcome',name:'Welcome home',area:'Hallway'},
    {entity:'timer.tea',name:'Tea timer',area:'Kitchen'},
-   {entity:'sensor.zero_maria_timers',name:'Maria timers',area:'',state:'idle',attributes:{timers:[],count:0}}
+   {entity:'sensor.zero_maria_timers',name:'Maria timers',area:'',state:'idle',attributes:{timers:[],count:0}},
+   {entity:'sensor.panel_zero_old_timers_countdown',name:'Old countdown',area:'',state:'idle',attributes:{timers:[],count:0,feed_source:'sensor.zero_old_timers'}}
   ];
   const slots = Array.from({length:10},()=>({entity:'',name:'',action:''}));
   slots[9]={entity:'fan.office',name:'Office fan',action:'',icon:'',iconOverride:'0'};
@@ -214,8 +215,11 @@ const { chromium } = require('playwright');
   await page.locator('[data-feed="sensor.kitchen_timer_feed"]').click();
   await page.locator('[data-feed="sensor.kitchen_timer_feed"]').waitFor({state:'detached'});
   assert.deepEqual(feedChanges,['add:sensor.zero_maria_timers','remove:sensor.kitchen_timer_feed']);
+  assert.equal(saved.at(-1).slot,'10','Timers go after the carousel slots');
   await page.locator('[data-timer="timer.tea"]').click();
   assert.equal(await page.locator('#timer-list [data-timer]').count(),0);
+  assert.match(await page.locator('#slots').textContent(),/Office fan/);
+  assert.equal(await page.getByRole('button',{name:'Slot 11: Empty',exact:true}).count(),0,'Removing a timer leaves no empty slot');
   await page.getByRole('button',{name:'Slot 9: Bedroom',exact:true}).click();
 
   await page.getByRole('button',{name:'Device settings',exact:true}).click();
@@ -323,6 +327,20 @@ const { chromium } = require('playwright');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth),false,'Preset card must fit on mobile');
   await page.screenshot({path:path.join(screenshots,'onx-preset-card-mobile.png'),fullPage:true});
   assert.equal(nativeDialogs,0,'Use in-page dialogs, not browser ones');
+  // Remove slot closes the gap; a registered timer that is a feed moves to the integration.
+  await page.setViewportSize({width:1100,height:850});
+  slots.splice(0,slots.length,{entity:'sensor.living_room_temperature',name:'Temp',action:''},{entity:'fan.office',name:'Office fan',action:''},{entity:'climate.calentador',name:'Calentador',action:''},{entity:'sensor.panel_zero_old_timers_countdown',name:'Old countdown',action:'',timerHidden:'1'});
+  await page.evaluate(()=>sessionStorage.clear());feedChanges.length=0;saved.length=0;
+  page.removeAllListeners('dialog');page.on('dialog',dialog=>dialog.accept());  // Leave the earlier unsaved changes.
+  await page.reload();
+  await page.getByRole('status').filter({hasText:'Moved 1 registered timer to the Room Companion timer feeds.'}).waitFor({timeout:20000});
+  assert.deepEqual(feedChanges,['add:sensor.zero_old_timers']);
+  assert.equal(saved.at(-1).slot,'3');assert.equal(saved.at(-1).entity,'');
+  await page.locator('#timer-list [data-feed="sensor.zero_old_timers"]').waitFor();
+  await page.getByRole('button',{name:'Slot 2: Office fan',exact:true}).click();
+  await page.locator('#remove-slot').click();
+  assert.equal(await page.getByRole('button',{name:'Slot 2: Calentador, unsaved',exact:true}).count(),1,'Later slots move up');
+  assert.equal(await page.getByRole('button',{name:'Slot 3: Empty, unsaved',exact:true}).count(),0,'No gap is left');
   console.log('Configuration UI passed: search, pairing, save, no-action, failure retry, draft preservation, manual IDs, presets, preset backup, preset editor, in-page dialogs, mobile layout');
  }finally{await browser.close()}
 })().catch(error=>{console.error(error);process.exit(1)});

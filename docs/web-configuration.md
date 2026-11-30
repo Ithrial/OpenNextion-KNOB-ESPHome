@@ -109,7 +109,8 @@ Missing data is shown explicitly rather than as a made-up reading.
 Use **Add timer** under **Timers** (below the slot list) to add a Home
 Assistant timer or a supported voice/speaker timer sensor without a carousel
 page. Its automatic popup and the timer screen still show it. It uses one slot
-(of up to 250) and is saved with **Save slot** or **Save all**. Choosing a
+(of up to 250), placed after the carousel slots, and is saved with **Save slot**
+or **Save all**. Choosing a
 timer that is already in the carousel moves it to **Timers**. To show a timer
 in the carousel instead, add it to a slot with **Choose entity**.
 
@@ -122,7 +123,15 @@ The list and the integration's option (**Settings → Devices & services → Roo
 Companion → Configure → Timer feeds**) stay in sync both ways: choosing a feed
 sensor with **Add timer**, or removing a feed, changes it in Home Assistant at
 once, and feeds chosen in Home Assistant appear here within seconds. The knob
-shows up to four feeds; they use no slots.
+shows up to four feeds; they use no slots. Timers registered on the knob
+before this sync that are feeds (or the integration's countdown of a feed) move
+to the integration automatically the next time the page opens with Home
+Assistant connected and nothing unsaved.
+
+**Remove slot** (next to **Duplicate into empty slot**) deletes the selected
+slot and moves the later slots up, so the carousel keeps no empty gap; removing a
+timer works the same way. **Clear** only empties the slot's entity. Save with
+**Save all**.
 
 The knob supports Home Assistant `timer.*`, Room Companion integration timer
 feeds, and Google Home integration timer sensors. Ordinary text sensors are not
