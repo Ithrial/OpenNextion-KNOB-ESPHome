@@ -46,7 +46,7 @@ inline std::string stop_alarm_button(const std::string &sensor) {
   return "button." + sensor.substr(prefix.size(), sensor.size() - prefix.size() - suffix.size()) + "_stop_timer_alarm";
 }
 
-struct Popup { bool visible{false}, dismissed{false}; int previous_index{0}; std::string entity; };
+struct Popup { bool visible{false}, dismissed{false}, alarm{false}; int previous_index{0}; std::string entity; };
 inline Popup popup;
 inline bool popup_due(uint32_t idle_ms, bool detail_active, bool dismissed=false) {
   return idle_ms >= 10000 || (!dismissed && !detail_active && idle_ms >= 1500);
