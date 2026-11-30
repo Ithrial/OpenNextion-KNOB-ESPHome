@@ -58,9 +58,10 @@ struct Script {
   emit_normal_media_track,emit_configured_press_action,refresh_normal_light_detail_page,request_normal_weather_forecast,
   emit_normal_playlist_action,refresh_normal_playlist,knob_voice_timer_command;
 namespace custom_logic_entity_sub {
-struct Detail {int weather_page=0,forecast_count=0;bool received{true},available{true},voice_timer{false};std::string state="playing";} detail;
+struct Detail {int weather_page=0,forecast_count=0;bool received{true},available{true},google_timer{false};std::string state="playing",timer_source;} detail;
 std::string control_preview;
 Detail *entity_detail(const std::string &){return &detail;}
+bool is_voice_timer(const Detail *d){return d != nullptr && d->google_timer && !d->timer_source.empty();}
 void select_control_entity(const std::string &){}
 }
 namespace onx_controls {
@@ -174,13 +175,13 @@ int main(){
 
 
  // A voice satellite timer: a ~1 s hold cancels its next timer; a short press does not.
- reset();normal_device_detail_kind=NORMAL_DEVICE_DETAIL_KIND_AUTOMATION;configured_entity="sensor.kitchen_voice_timer";
- custom_logic_entity_sub::detail.voice_timer=true;custom_logic_entity_sub::detail.state="active";
+ reset();normal_device_detail_kind=NORMAL_DEVICE_DETAIL_KIND_AUTOMATION;configured_entity="sensor.kitchen_timers";
+ custom_logic_entity_sub::detail.google_timer=true;custom_logic_entity_sub::detail.timer_source="sensor.kitchen_pe_timer_feed";custom_logic_entity_sub::detail.state="active";
  knob_voice_timer_command.calls=0;key_press_started_ms=clock_ms-1000;release();
  assert(knob_voice_timer_command.calls==1&&knob_voice_timer_command.previous&&key_long_press_handled&&!detail_long_press_exit_fired);
- reset();custom_logic_entity_sub::detail.voice_timer=true;knob_voice_timer_command.calls=0;release();
+ reset();custom_logic_entity_sub::detail.google_timer=true;custom_logic_entity_sub::detail.timer_source="sensor.kitchen_pe_timer_feed";knob_voice_timer_command.calls=0;release();
  assert(!knob_voice_timer_command.calls);
- custom_logic_entity_sub::detail.voice_timer=false;
+ custom_logic_entity_sub::detail.google_timer=false;custom_logic_entity_sub::detail.timer_source.clear();
 }
 '''.replace('KINDS', kinds).replace('BODY', body).replace('ROTATION', rotation).replace('ENTRY', entry).replace('OVERLAY', overlay)
         with tempfile.TemporaryDirectory() as directory:

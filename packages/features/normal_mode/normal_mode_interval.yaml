@@ -3,6 +3,7 @@ interval:
     then:
       - script.execute: refresh_standby_seconds_ring
       - script.execute: refresh_normal_message_popup
+      - script.execute: refresh_normal_assist_overlay
       - script.execute: dispatch_normal_gesture_queue
       - script.execute: refresh_normal_gesture_feedback
       - lambda: |-
@@ -132,6 +133,7 @@ interval:
                      !id(screen_off_state) &&
                      !id(sleep_mode_state) &&
                      !(onx_timer::popup.visible && onx_timer::popup.alarm) &&
+                     !onx_assist_external::session &&
                      id(ui_presenter)->should_enter_sleep_mode(now.hour, now.minute);
           then:
             - script.execute: enter_sleep_mode

@@ -1094,7 +1094,7 @@ script:
           const auto *exit_detail = custom_logic_entity_sub::entity_detail(exit_entity);
           const uint32_t exit_ms = id(normal_device_detail_online) && id(normal_ha_api_connected) &&
               (onx_entity_config::playlists_for_ui(id(normal_device_detail_index), exit_entity) != nullptr ||
-               (exit_detail != nullptr && exit_detail->voice_timer)) ?
+               custom_logic_entity_sub::is_voice_timer(exit_detail)) ?
               onx_playlist::BACK_MS : 688u;
           if (kind == NORMAL_DEVICE_DETAIL_KIND_SWITCH || kind == NORMAL_DEVICE_DETAIL_KIND_PLUG || kind == NORMAL_DEVICE_DETAIL_KIND_AUTOMATION) {
             id(normal_detail_exit_switch_ready) = held_ms >= exit_ms;
@@ -1654,18 +1654,19 @@ script:
       - lambda: |-
           const auto entity = id(ui_presenter)->get_normal_device_entity_id(detail_index);
           const auto *d = custom_logic_entity_sub::entity_detail(entity);
-          if (d == nullptr || !d->voice_timer || !id(normal_ha_api_connected)) return;
+          if (!custom_logic_entity_sub::is_voice_timer(d) || !id(normal_ha_api_connected)) return;
           if (d->state == "ringing") {
-            const auto button = onx_timer::stop_alarm_button(entity);
-            if (button.empty()) { ESP_LOGW("timer", "No stop alarm button for %s", entity.c_str()); return; }
+            const auto button = onx_timer::stop_alarm_button(d->timer_source);
+            if (button.empty()) { ESP_LOGW("timer", "No stop alarm button for %s", d->timer_source.c_str()); return; }
             id(knob_timer_button) = button;
             return;
           }
-          if (d->voice_timers.empty() || (d->state != "active" && d->state != "paused")) return;
-          const auto &next = d->voice_timers.front();
+          if (d->state != "active" && d->state != "paused") return;
+          const double total_s = onx_timer::duration_seconds(d->timer_duration);
+          if (!std::isfinite(total_s) || total_s < 0) return;
           const auto action = cancel ? onx_timer::Action::STOP :
-              next.active ? onx_timer::Action::PAUSE : onx_timer::Action::RESUME;
-          id(knob_timer_sentence) = onx_timer::control_sentence(next.name, next.duration, action);
+              d->state == "active" ? onx_timer::Action::PAUSE : onx_timer::Action::RESUME;
+          id(knob_timer_sentence) = onx_timer::control_sentence(d->timer_name, static_cast<uint32_t>(total_s), action);
       - if:
           condition:
             lambda: return !id(knob_timer_button).empty();
@@ -1720,13 +1721,13 @@ script:
                       data:
                         entity_id: !lambda return id(ui_presenter)->get_normal_device_entity_id(detail_index);
                   - script.execute: show_normal_action_sent
-            # A voice satellite's "Voice timer" sensor: press pauses/resumes its
+            # A voice satellite's timer sensor: press pauses/resumes its
             # next timer, or stops its ringing alarm (knob_voice_timer_command).
             - if:
                 condition:
                   lambda: |-
                     const auto *d = custom_logic_entity_sub::entity_detail(id(ui_presenter)->get_normal_device_entity_id(detail_index));
-                    return d != nullptr && d->voice_timer;
+                    return custom_logic_entity_sub::is_voice_timer(d);
                 then:
                   - script.execute:
                       id: knob_voice_timer_command
@@ -1737,7 +1738,7 @@ script:
                   lambda: |-
                     const auto entity = id(ui_presenter)->get_normal_device_entity_id(detail_index);
                     const auto *d = custom_logic_entity_sub::entity_detail(entity);
-                    if (d != nullptr && d->voice_timer) return false;
+                    if (custom_logic_entity_sub::is_voice_timer(d)) return false;
                     return entity.rfind("sensor.", 0) == 0 || entity.rfind("binary_sensor.", 0) == 0;
                 then:
                   - homeassistant.event:
@@ -2751,7 +2752,7 @@ script:
           const auto now=id(ha_time).now();
           const bool sleep_due=now.is_valid() && id(ui_presenter)->should_enter_sleep_mode(now.hour,now.minute);
           const bool available=id(ui_presenter)->is_normal_mode_active() &&
-              !onx_power::sleeping && !onx_power::waking &&
+              !onx_power::sleeping && !onx_power::waking && !onx_assist_external::session &&
               !id(mode_manager)->is_provisioning_mode_enabled() && !id(sleep_mode_state) &&
               !id(screen_off_state) && !sleep_due &&
               (onx_display_settings::behavior.cover_timers || !onx_timer::popup.visible);
@@ -2842,6 +2843,208 @@ script:
           lv_obj_scroll_to_y(body,target,LV_ANIM_ON);
           id(ui_presenter)->notify_user_activity();
 
+  - id: assist_close
+    then:
+      - lambda: |-
+          namespace ext = onx_assist_external;
+          ext::active = false;
+          ext::session = false;
+          ext::listening = false;
+          ext::closing = false;
+          ext::press_consumed = false;
+          lv_obj_add_flag(id(normal_assist_overlay), LV_OBJ_FLAG_HIDDEN);
+          lv_obj_add_flag(id(normal_assist_countdown_arc), LV_OBJ_FLAG_HIDDEN);
+          lv_obj_clean(id(normal_assist_body));
+
+  - id: assist_show
+    parameters:
+      status: string
+    then:
+      - lambda: |-
+          namespace ext = onx_assist_external;
+          if (!id(ui_presenter)->is_normal_mode_active() ||
+              id(mode_manager)->is_provisioning_mode_enabled()) return;
+          if (onx_power::sleeping && id(low_power_sleep).state) id(low_power_sleep).turn_off();
+          if (id(sleep_mode_state)) id(exit_sleep_mode).execute();
+          else if (id(screen_off_state)) id(ha_screen_off).turn_off();
+          if (id(ui_presenter)->is_standby_active()) id(exit_standby_mode).execute();
+          id(ui_presenter)->notify_user_activity();
+          auto *overlay = id(normal_assist_overlay);
+          auto *body = id(normal_assist_body);
+          const bool fresh = lv_obj_has_flag(overlay, LV_OBJ_FLAG_HIDDEN);
+          if (fresh) lv_obj_clean(body);
+          const auto accent = lv_color_hex(onx_display_settings::current.media_color);
+          lv_obj_set_style_text_color(id(normal_assist_status), accent, 0);
+          lv_obj_set_style_arc_color(id(normal_assist_countdown_arc), accent, LV_PART_INDICATOR);
+          lv_label_set_text(id(normal_assist_status), status.c_str());
+          if (id(key_btn).state) {
+            ext::press_consumed = true;
+            id(key_pressed) = false;
+            id(normal_clear_wifi_allowed) = false;
+            id(key_long_press_handled) = true;
+          }
+          onx_navigation::hide();
+          ext::session = true;
+          lv_obj_clear_flag(overlay, LV_OBJ_FLAG_HIDDEN);
+          lv_obj_move_foreground(overlay);
+
+  - id: assist_add_bubble
+    mode: queued
+    max_runs: 4
+    parameters:
+      text: string
+      user: bool
+    then:
+      - lambda: |-
+          if (text.empty()) return;
+          auto *body = id(normal_assist_body);
+          lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
+          lv_obj_set_style_pad_row(body, 6, 0);
+          while (lv_obj_get_child_count(body) >= 8) lv_obj_delete(lv_obj_get_child(body, 0));
+          auto *row = lv_obj_create(body);
+          lv_obj_remove_style_all(row);
+          lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+          lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+          lv_obj_set_flex_align(row, user ? LV_FLEX_ALIGN_END : LV_FLEX_ALIGN_START,
+                                LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+          lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
+          lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
+          auto *bubble = lv_obj_create(row);
+          lv_obj_remove_style_all(bubble);
+          lv_obj_set_size(bubble, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+          lv_obj_set_style_radius(bubble, 12, 0);
+          lv_obj_set_style_bg_opa(bubble, LV_OPA_COVER, 0);
+          lv_obj_set_style_bg_color(bubble, lv_color_hex(user ? 0x30363D : 0x24292E), 0);
+          lv_obj_set_style_pad_hor(bubble, 10, 0);
+          lv_obj_set_style_pad_ver(bubble, 6, 0);
+          lv_obj_remove_flag(bubble, LV_OBJ_FLAG_CLICKABLE);
+          lv_obj_add_flag(bubble, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
+          auto *label = lv_label_create(bubble);
+          lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+          lv_obj_set_width(label, LV_SIZE_CONTENT);
+          lv_obj_set_style_max_width(label, 146, 0);
+          const lv_font_t *font = id(fonts_MiSans_Medium_14)->get_lv_font();
+          lv_obj_set_style_text_font(label, font, 0);
+          lv_obj_set_style_text_color(label, lv_color_hex(user ? 0xFFFFFF : 0xE0E0E0), 0);
+          onx_glyphs::prefetch(text, font);
+          if (!user && text.find('#') != std::string::npos) lv_label_set_recolor(label, true);
+          onx_emoji::set_label(label, text.c_str());
+          lv_obj_update_layout(body);
+          const int32_t view = lv_obj_get_content_height(body);
+          const int32_t bottom = lv_obj_get_y(row) + lv_obj_get_height(row);
+          const int32_t max_y = std::max<int32_t>(0, lv_obj_get_scroll_y(body) + lv_obj_get_scroll_bottom(body));
+          const int32_t target = lv_obj_get_height(row) > view ? lv_obj_get_y(row) : bottom - view;
+          lv_obj_scroll_to_y(body, std::clamp<int32_t>(target, 0, max_y), LV_ANIM_OFF);
+
+  - id: assist_external_event
+    mode: queued
+    max_runs: 8
+    parameters:
+      event: int
+      text: string
+    then:
+      - lambda: |-
+          namespace ext = onx_assist_external;
+          using E = ext::Event;
+          const auto e = static_cast<E>(event);
+          if (!id(ui_presenter)->is_normal_mode_active() ||
+              id(mode_manager)->is_provisioning_mode_enabled()) return;
+          const bool hidden = lv_obj_has_flag(id(normal_assist_overlay), LV_OBJ_FLAG_HIDDEN);
+          if (e == E::LISTEN || e == E::STT || e == E::TTS) {
+            ext::active = true;
+            ext::session = true;
+            ext::closing = false;
+          }
+          switch (e) {
+            case E::LISTEN:
+              ext::listening = true;
+              id(assist_show).execute(std::string("Listening..."));
+              break;
+            case E::STT:
+              ext::listening = false;
+              if (hidden) id(assist_show).execute(std::string("Thinking..."));
+              id(assist_add_bubble).execute(onx_notification::plain_text(text, 384), true);
+              lv_label_set_text(id(normal_assist_status), "Thinking...");
+              break;
+            case E::TTS:
+              ext::listening = false;
+              if (hidden) id(assist_show).execute(std::string("Speaking..."));
+              id(assist_add_bubble).execute(
+                  ext::emphasis(onx_notification::plain_text(ext::clean_reply(text), 512),
+                                onx_display_settings::current.media_color),
+                  false);
+              lv_label_set_text(id(normal_assist_status), "Speaking...");
+              break;
+            case E::ERROR:
+              ext::listening = false;
+              lv_label_set_text(id(normal_assist_status),
+                                onx_notification::clipped(text.empty() ? std::string("Error") : text, 128).c_str());
+              [[fallthrough]];
+            case E::IDLE:
+              ext::active = false;
+              ext::listening = false;
+              if (!hidden) {
+                ext::closing = true;
+                ext::close_started_ms = millis();
+              } else {
+                ext::session = false;
+              }
+              break;
+            default:
+              break;
+          }
+
+  - id: scroll_normal_assist
+    parameters:
+      direction: int
+    then:
+      - lambda: |-
+          namespace ext = onx_assist_external;
+          if (!ext::session) return;
+          if (ext::closing) ext::close_started_ms = millis();
+          auto *body = id(normal_assist_body);
+          const int maximum = std::max(0, static_cast<int>(lv_obj_get_scroll_y(body) + lv_obj_get_scroll_bottom(body)));
+          const int target = std::clamp(static_cast<int>(lv_obj_get_scroll_y(body)) + direction * 32, 0, maximum);
+          lv_obj_scroll_to_y(body, target, LV_ANIM_ON);
+          id(ui_presenter)->notify_user_activity();
+
+  - id: refresh_normal_assist_overlay
+    then:
+      - lambda: |-
+          namespace ext = onx_assist_external;
+          if (!ext::session || lv_obj_has_flag(id(normal_assist_overlay), LV_OBJ_FLAG_HIDDEN)) return;
+          const uint32_t now_ms = millis();
+          if (ext::active && now_ms - ext::last_event_ms >= 60000) {
+            ext::active = false;
+            ext::listening = false;
+            ext::closing = true;
+            ext::close_started_ms = now_ms;
+          }
+          auto *arc = id(normal_assist_countdown_arc);
+          const auto accent = lv_color_hex(onx_display_settings::current.media_color);
+          lv_obj_set_style_arc_color(arc, accent, LV_PART_INDICATOR);
+          if (ext::closing) {
+            const uint32_t total = ext::close_ms();
+            const uint32_t elapsed = now_ms - ext::close_started_ms;
+            if (elapsed >= total) {
+              id(assist_close).execute();
+              return;
+            }
+            if (ext::show_countdown()) {
+              lv_arc_set_value(arc, static_cast<int>((total - elapsed) * 1000ULL / total));
+              lv_obj_set_style_arc_opa(arc, LV_OPA_COVER, LV_PART_INDICATOR);
+              lv_obj_clear_flag(arc, LV_OBJ_FLAG_HIDDEN);
+            } else {
+              lv_obj_add_flag(arc, LV_OBJ_FLAG_HIDDEN);
+            }
+            return;
+          }
+          lv_arc_set_value(arc, 1000);
+          lv_obj_set_style_arc_opa(arc, ext::listening
+              ? static_cast<lv_opa_t>(110 + 145 * (0.5 + 0.5 * sin(now_ms / 280.0)))
+              : LV_OPA_COVER, LV_PART_INDICATOR);
+          lv_obj_clear_flag(arc, LV_OBJ_FLAG_HIDDEN);
+
   - id: expand_normal_message
     parameters:
       expanded: bool
@@ -2864,7 +3067,7 @@ script:
   - id: check_normal_idle_media_popup
     then:
       - lambda: |-
-          if(onx_notification::current.visible)return;
+          if (onx_notification::current.visible || onx_assist_external::session) return;
           auto &popup=onx_media::idle_popup;
           const auto now=id(ha_time).now();
           const bool sleep_due=now.is_valid() && id(ui_presenter)->should_enter_sleep_mode(now.hour,now.minute);
@@ -2929,7 +3132,6 @@ script:
             const auto entity=id(ui_presenter)->get_normal_device_entity_id(i);
             auto *d=custom_logic_entity_sub::entity_detail(entity);
             if (!d || !d->received || !d->available || !custom_logic_entity_sub::is_timer_detail(entity)) continue;
-            if (d->voice_timer && d->state=="active" && millis()-d->timer_received_ms>=5000) continue;
             time_t finish=0;
             const bool has_finish=custom_logic_entity_sub::parse_ha_datetime_epoch(d->timer_finishes_at, &finish) ||
                 (d->state=="idle" && custom_logic_entity_sub::parse_ha_datetime_epoch(d->timer_last_finish, &finish));
@@ -2944,7 +3146,7 @@ script:
             }
             if (popup.entity == entity) popup_still_active = true;
             const double left=(d->state=="ringing" || completed) ? -1 : d->state=="paused" ? 1e12 :
-                d->voice_timer ? std::max(0.0, d->voice_remaining-(millis()-d->timer_received_ms)/1000.0) : has_finish && now.is_valid() ? double(finish)-now.timestamp : 1e11;
+                has_finish && now.is_valid() ? double(finish)-now.timestamp : 1e11;
             if (left<soonest) {soonest=left;candidate=i;}
           }
           if (new_alarm >= 0 && onx_power::sleeping) {
@@ -2976,6 +3178,7 @@ script:
           }
           if (candidate<0) {onx_timer::popup.dismissed=false;return;}
           if (new_alarm < 0) {
+            if (onx_assist_external::session) return;
             if (!onx_timer::popup_due(id(ui_presenter)->user_idle_ms(), id(normal_device_detail_active), popup.dismissed)) return;
             if (id(normal_device_detail_active) && id(normal_device_detail_kind)!=NORMAL_DEVICE_DETAIL_KIND_AUTOMATION) return;
           }
@@ -3000,39 +3203,30 @@ script:
           const auto entity = id(ui_presenter)->get_normal_device_entity_id(id(normal_device_detail_index));
           auto *detail = custom_logic_entity_sub::entity_detail(entity);
           if (!custom_logic_entity_sub::is_timer_detail(entity) || detail == nullptr) return;
-          onx_timer::View view;
-          if (detail->voice_timer) {
-            const uint32_t age = millis() - detail->timer_received_ms;
-            const bool fresh = detail->state != "active" || age < 5000;
-            if (fresh) view = onx_timer::view(detail->state, detail->voice_duration,
-                detail->voice_remaining, detail->voice_remaining + 1,
-                1.0 + age / 1000.0);
-          } else {
-            const auto now = id(ha_time).now();
-            time_t finish = 0;
-            const bool has_finish = custom_logic_entity_sub::parse_ha_datetime_epoch(detail->timer_finishes_at, &finish) ||
-                (detail->state == "idle" && custom_logic_entity_sub::parse_ha_datetime_epoch(detail->timer_last_finish, &finish));
-            // Interpolate between HA clock seconds for a smoothly shrinking ring.
-            static time_t last_epoch = 0;
-            static uint32_t clock_tick_ms = 0;
-            if (now.timestamp != last_epoch) {
-              last_epoch = now.timestamp;
-              clock_tick_ms = millis();
-            }
-            const double clock = now.is_valid() ? now.timestamp + (millis() - clock_tick_ms) / 1000.0 : 0;
-            view = onx_timer::view(detail->state, onx_timer::duration_seconds(detail->timer_duration),
-                onx_timer::duration_seconds(detail->timer_remaining), onx_timer::deadline_epoch(has_finish, finish), clock);
+          const auto now = id(ha_time).now();
+          time_t finish = 0;
+          const bool has_finish = custom_logic_entity_sub::parse_ha_datetime_epoch(detail->timer_finishes_at, &finish) ||
+              (detail->state == "idle" && custom_logic_entity_sub::parse_ha_datetime_epoch(detail->timer_last_finish, &finish));
+          // Interpolate between HA clock seconds for a smoothly shrinking ring.
+          static time_t last_epoch = 0;
+          static uint32_t clock_tick_ms = 0;
+          if (now.timestamp != last_epoch) {
+            last_epoch = now.timestamp;
+            clock_tick_ms = millis();
           }
+          const double clock = now.is_valid() ? now.timestamp + (millis() - clock_tick_ms) / 1000.0 : 0;
+          onx_timer::View view = onx_timer::view(detail->state, onx_timer::duration_seconds(detail->timer_duration),
+              onx_timer::duration_seconds(detail->timer_remaining), onx_timer::deadline_epoch(has_finish, finish), clock);
           if (!id(normal_ha_api_connected) || !id(normal_device_detail_online)) view.ready = false;
           const std::string text = view.ready ? onx_timer::countdown(view.seconds_left) : "--:--";
           lv_label_set_text(id(normal_timer_detail_countdown), text.c_str());
           const char *status = !view.ready ? "Syncing" : detail->state == "paused" ? "Paused" :
                                detail->state == "ringing" ? "Time is up" : detail->state == "idle" ? "Idle" :
                                view.seconds_left <= 0 ? "Time is up" : "Running";
-          // A voice satellite with several timers shows the next and how many more.
+          // An external timer sensor with several timers shows the next and how many more.
           std::string status_text = status;
-          if (detail->voice_timer && detail->voice_timers.size() > 1)
-            status_text += " +" + std::to_string(detail->voice_timers.size() - 1);
+          if (detail->external_timers.size() > 1)
+            status_text += " +" + std::to_string(detail->external_timers.size() - 1);
           lv_label_set_text(id(normal_timer_detail_status), status_text.c_str());
           lv_arc_set_value(id(normal_timer_detail_arc), view.ready ? static_cast<int>(view.fraction * 1000) : 0);
           time_t completed_at=0;

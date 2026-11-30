@@ -12,12 +12,14 @@ binary_sensor:
       then:
         - if:
             condition:
-              lambda: return onx_notification::current.visible || onx_power::sleeping || onx_power::waking;
+              lambda: return onx_assist_external::session || onx_notification::current.visible || onx_power::sleeping || onx_power::waking;
             then:
               - lambda: |-
                   if(onx_power::sleeping || onx_power::waking) {
                     onx_power::wake_press=true;
                     if(id(low_power_sleep).state)id(low_power_sleep).turn_off();
+                  } else if(onx_assist_external::session) {
+                    onx_assist_external::press_consumed=true;
                   } else onx_notification::press_consumed=true;
                   id(key_press_started_ms)=id(key_btn).event_time_ms();
                   id(key_pressed)=false;
@@ -76,13 +78,22 @@ binary_sensor:
       then:
         - if:
             condition:
-              lambda: return onx_power::wake_press || onx_notification::press_consumed || onx_notification::current.visible;
+              lambda: return onx_power::wake_press || onx_assist_external::press_consumed || onx_assist_external::session || onx_notification::press_consumed || onx_notification::current.visible;
             then:
               - lambda: |-
                   if(onx_power::wake_press) {
                     onx_power::wake_press=false;
                     id(key_pressed)=false;id(key_long_press_handled)=true;
                     id(ui_presenter)->notify_user_activity();return;
+                  }
+                  if(onx_assist_external::press_consumed || onx_assist_external::session) {
+                    const bool dismiss=onx_assist_external::press_consumed;
+                    onx_assist_external::press_consumed=false;
+                    if(dismiss)id(assist_close).execute();
+                    id(key_pressed)=false;
+                    id(key_long_press_handled)=true;
+                    id(ui_presenter)->notify_user_activity();
+                    return;
                   }
                   const bool dismiss=onx_notification::press_consumed;
                   onx_notification::press_consumed=false;
@@ -157,7 +168,7 @@ binary_sensor:
                   if (!id(key_long_press_handled) && !id(detail_long_press_exit_fired) && onx_playlist::medium_press(held_ms) &&
                       !id(screen_off_state) && id(ui_presenter)->is_normal_mode_active() &&
                       !id(ui_presenter)->is_standby_active() && id(normal_device_detail_active) && entity_detail_page &&
-                      id(normal_ha_api_connected) && pressed_detail != nullptr && pressed_detail->voice_timer &&
+                      id(normal_ha_api_connected) && custom_logic_entity_sub::is_voice_timer(pressed_detail) &&
                       onx_entity_config::playlists_for_ui(id(normal_device_detail_index), pressed_entity) == nullptr) {
                     id(knob_voice_timer_command).execute(id(normal_device_detail_index), true);
                     id(key_long_press_handled) = true;
@@ -743,6 +754,7 @@ interval:
               // A popup owns its entire press, even if it expires or is dismissed by HA.
               // Require a normal press timestamp before allowing destructive reset.
               return id(key_btn).state && id(key_btn).is_physically_pressed() && id(key_pressed) &&
+                     !onx_assist_external::session && !onx_assist_external::press_consumed &&
                      !onx_notification::current.visible && !onx_notification::press_consumed &&
                      !id(sleep_mode_state) &&
                      !id(standby_wakeup_pending) &&
@@ -847,11 +859,19 @@ sensor:
       then:
         - if:
             condition:
-              lambda: return onx_power::sleeping || onx_power::waking || onx_notification::current.visible || onx_notification::press_consumed;
+              lambda: return onx_power::sleeping || onx_power::waking || onx_assist_external::session || onx_assist_external::press_consumed || onx_notification::current.visible || onx_notification::press_consumed;
             then:
-              - script.execute:
-                  id: scroll_normal_message
-                  direction: 1
+              - if:
+                  condition:
+                    lambda: return onx_assist_external::session;
+                  then:
+                    - script.execute:
+                        id: scroll_normal_assist
+                        direction: 1
+                  else:
+                    - script.execute:
+                        id: scroll_normal_message
+                        direction: 1
             else:
               - if:
                   condition:
@@ -1292,11 +1312,19 @@ sensor:
       then:
         - if:
             condition:
-              lambda: return onx_power::sleeping || onx_power::waking || onx_notification::current.visible || onx_notification::press_consumed;
+              lambda: return onx_power::sleeping || onx_power::waking || onx_assist_external::session || onx_assist_external::press_consumed || onx_notification::current.visible || onx_notification::press_consumed;
             then:
-              - script.execute:
-                  id: scroll_normal_message
-                  direction: -1
+              - if:
+                  condition:
+                    lambda: return onx_assist_external::session;
+                  then:
+                    - script.execute:
+                        id: scroll_normal_assist
+                        direction: -1
+                  else:
+                    - script.execute:
+                        id: scroll_normal_message
+                        direction: -1
             else:
               - if:
                   condition:

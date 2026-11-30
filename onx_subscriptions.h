@@ -44,7 +44,7 @@
 
 namespace onx_subs {
 
-enum class Kind : uint8_t { PRIMARY = 1, SECONDARY = 2, GESTURE = 3, WEATHER = 4 };
+enum class Kind : uint8_t { PRIMARY = 1, SECONDARY = 2, GESTURE = 3, WEATHER = 4, ASSIST = 5 };
 using Owner = uint16_t;
 constexpr Owner NO_OWNER = 0;
 constexpr Owner owner(Kind kind, size_t slot) { return static_cast<Owner>((static_cast<uint16_t>(kind) << 8) | (slot & 0xFF)); }

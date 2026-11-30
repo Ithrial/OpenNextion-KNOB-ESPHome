@@ -209,6 +209,9 @@ onx_config_web:
         onx_clock_sensors::load();
         root["clock_temperature"] = std::string(onx_clock_sensors::config.temperature);
         root["clock_humidity"] = std::string(onx_clock_sensors::config.humidity);
+        root["assist_satellite"] = onx_assist_external::entity();
+        root["assist_close"] = std::to_string(onx_assist_external::close_seconds());
+        root["assist_countdown"] = onx_assist_external::show_countdown() ? "1" : "0";
         root["notifications_cover_timers"] = onx_display_settings::behavior.cover_timers?"1":"0";
         root["idle_view"] = onx_display_settings::idle.media?"media":"clock";
         root["standby_scope"] = onx_display_settings::scope_text(onx_display_settings::current.standby_scope);
@@ -230,6 +233,9 @@ onx_config_web:
           (!query.media_clock.empty() && query.media_clock!="0" && query.media_clock!="1") ||
           (query.clock_temperature!="none" && !onx_clock_sensors::valid(query.clock_temperature)) ||
           (query.clock_humidity!="none" && !onx_clock_sensors::valid(query.clock_humidity)) ||
+          !onx_assist_external::valid_setting(query.assist_satellite) ||
+          !onx_assist_external::valid_close(query.assist_close) ||
+          !onx_assist_external::valid_countdown(query.assist_countdown) ||
           (!query.notifications_cover_timers.empty() && query.notifications_cover_timers!="0" && query.notifications_cover_timers!="1") ||
           (!query.media_view.empty() && query.media_view!="classic" && query.media_view!="material") ||
           (!query.idle_view.empty() && query.idle_view!="clock" && query.idle_view!="media") ||
@@ -256,6 +262,10 @@ onx_config_web:
         return onx_entity_config::error("Could not persist appearance settings; retry");
       if (!onx_clock_sensors::save(id(api_server), query.clock_temperature, query.clock_humidity))
         return onx_entity_config::error("Could not save the clock sensors; retry");
+      if (!onx_assist_external::save(id(api_server), query.assist_satellite) ||
+          !onx_assist_external::save_close(query.assist_close) ||
+          !onx_assist_external::save_countdown(query.assist_countdown))
+        return onx_entity_config::error("Could not save Assist settings; retry");
       if (!onx_entity_config::save_hold_cue(query.hold_cue) || !onx_entity_config::save_media_clock(query.media_clock))
         return onx_entity_config::error("Could not persist appearance settings; retry");
       id(refresh_normal_media_clock).execute();

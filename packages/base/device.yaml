@@ -21,7 +21,7 @@ esphome:
           onx_entity_config::load_sensor_configs();
           onx_entity_config::load_gestures();
           id(ui_presenter)->set_standby_guard([]() {
-            return !id(mode_manager)->is_provisioning_mode_enabled() && !onx_notification::current.visible && !onx_timer::popup.visible && !onx_media::idle_popup.visible && onx_display_settings::standby_allowed(onx_display_settings::current.standby_scope,
+            return !id(mode_manager)->is_provisioning_mode_enabled() && !onx_notification::current.visible && !onx_assist_external::session && !onx_timer::popup.visible && !onx_media::idle_popup.visible && onx_display_settings::standby_allowed(onx_display_settings::current.standby_scope,
                 id(normal_device_detail_active));
           });
           set_normal_ui_storage_for_custom_logic(id(app_storage));
@@ -48,6 +48,10 @@ esphome:
                                                         &id(standby_weather_temperature_unit),
                                                         &id(standby_weather_humidity));
           onx_clock_sensors::subscribe(id(api_server));
+          onx_assist_external::on_event = [](onx_assist_external::Event event, const std::string &text) {
+            id(assist_external_event).execute(static_cast<int>(event), text);
+          };
+          onx_assist_external::subscribe(id(api_server));
           // Presets reuse the configuration page's save handler. A changed preset
           // list reconnects HA so it reads the select's new options.
           onx_presets::attach(id(entity_config_web), id(preset_select),

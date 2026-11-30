@@ -140,6 +140,73 @@ lvgl:
                 text_color: 0xB8B8B8
                 text: "Press to dismiss"
       - obj:
+          id: normal_assist_overlay
+          x: 0
+          y: 0
+          width: 240
+          height: 240
+          radius: 120
+          bg_color: 0x1A1A1A
+          bg_opa: COVER
+          border_width: 0
+          pad_all: 0
+          clickable: false
+          scrollable: false
+          hidden: true
+          widgets:
+            - arc:
+                id: normal_assist_countdown_arc
+                align: center
+                width: 240
+                height: 240
+                pad_all: 0
+                border_width: 0
+                adjustable: false
+                clickable: false
+                min_value: 0
+                max_value: 1000
+                value: 1000
+                start_angle: 0
+                end_angle: 360
+                rotation: 270
+                arc_width: 4
+                arc_color: 0x414850
+                indicator:
+                  arc_width: 4
+                  arc_color: 0x62B0FF
+                hidden: true
+            - label:
+                id: normal_assist_status
+                align: top_mid
+                y: 22
+                width: 150
+                long_mode: DOT
+                text_align: CENTER
+                text_font: fonts_MiSans_Bold_14
+                text_color: 0x62B0FF
+                text: "Assist"
+            - obj:
+                id: normal_assist_body
+                align: top_mid
+                y: 48
+                width: 176
+                height: 156
+                bg_opa: TRANSP
+                border_width: 0
+                pad_all: 0
+                scrollable: true
+                clickable: false
+            - label:
+                id: normal_assist_hint
+                align: top_mid
+                y: 212
+                width: 130
+                height: 16
+                text_align: CENTER
+                text_font: fonts_MiSans_Bold_12
+                text_color: 0xB8B8B8
+                text: "Press to dismiss"
+      - obj:
           id: normal_gesture_feedback
           align: bottom_mid
           y: -44
